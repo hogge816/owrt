@@ -43,3 +43,29 @@ FIX "natmapt" "$PACKAGE_PATH/luci-app-natmapt" sed -i "s/network/services/g" \
 #修复Rust编译失败
 FIX "rust" "$FEEDS_PATH/packages/lang/rust" sed -i 's/ci-llvm=true/ci-llvm=false/g' \
 	"$FEEDS_PATH/packages/lang/rust/Makefile"
+
+#修复 qualcommax 7.3 缺失 IPQ8074 CMN PLL 补丁（导致 qca_edma 报 no nss_edma_clk rate 无网口、NSS NoC 时钟异常）
+QUALCOMMAX_P618="./target/linux/qualcommax/patches-6.18"
+QUALCOMMAX_P73="./target/linux/qualcommax/patches-7.3"
+if [ -d "$QUALCOMMAX_P73" ] && [ -d "$QUALCOMMAX_P618" ] && [ ! -f "$QUALCOMMAX_P73/0084-04-Add-IPQ8074-CMN-PLL.patch" ]; then
+	echo " "
+	echo "Syncing missing IPQ8074 CMN PLL / port5 / WCSS recovery patches to qualcommax patches-7.3..."
+	for PATCH_FILE in \
+		0084-01-Correct-IPQ8074-NSS-NoC-rate.patch \
+		0084-02-Allow-CMN-PLL-bias-clocks.patch \
+		0084-03-Align-CMN-PLL-inputs-with-binding.patch \
+		0084-04-Add-IPQ8074-CMN-PLL.patch \
+		0122-arm64-dts-ipq8074-add-CPU-clock.patch \
+		0147-arm64-dts-qcom-ipq8074-add-uniphy-clocks-to-gcc.patch \
+		0902-arm64-dts-ipq8074-add-label-to-clocks.patch \
+		0921-clk-qcom-gcc-ipq8074-add-uniphy1-sgmii-rates-for-port5.patch
+	do
+		cp -f "$QUALCOMMAX_P618/$PATCH_FILE" "$QUALCOMMAX_P73/$PATCH_FILE" || exit 1
+	done
+	if [ -f "$QUALCOMMAX_P618/0819-remoteproc-qcom-wcss-sec-don-t-hold-recovery-for-a-coredump.patch" ] && \
+	   [ ! -f "$QUALCOMMAX_P73/0821-remoteproc-qcom-wcss-sec-don-t-hold-recovery-for-a-coredump.patch" ]; then
+		cp -f "$QUALCOMMAX_P618/0819-remoteproc-qcom-wcss-sec-don-t-hold-recovery-for-a-coredump.patch" \
+			"$QUALCOMMAX_P73/0821-remoteproc-qcom-wcss-sec-don-t-hold-recovery-for-a-coredump.patch" || exit 1
+	fi
+	echo "qualcommax 7.3 CMN PLL patches have been synced!"
+fi

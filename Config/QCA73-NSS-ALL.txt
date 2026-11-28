@@ -10,6 +10,7 @@ CONFIG_TESTING_KERNEL=y
 CONFIG_PACKAGE_kmod-nss-wifi-drv=y
 CONFIG_ATH11K_NSS_WIFI=y
 CONFIG_PACKAGE_kmod-nft-bridge=y
+CONFIG_PACKAGE_wpad-basic-mbedtls=n
 CONFIG_PACKAGE_wpad-openssl=y
 CONFIG_PACKAGE_ath11k-firmware-ipq8074=y
 CONFIG_PACKAGE_kmod-ath11k=y

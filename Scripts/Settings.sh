@@ -17,6 +17,13 @@ if [ -f "$WIFI_UC" ]; then
 	sed -i "s/ssid='.*'/ssid='$WRT_SSID'/g" $WIFI_UC
 	#修改WIFI密码
 	sed -i "s/key='.*'/key='$WRT_WORD'/g" $WIFI_UC
+	#默认开启WIFI并配置国家码与加密方式（上游 OpenWrt 默认 disabled='1' 且 encryption='none'）
+	sed -i "s/country='\${country || ''}'/country='\${country || 'CN'}'/g" $WIFI_UC
+	sed -i "s/disabled='.*'/disabled='0'/g" $WIFI_UC
+	if [ -n "$WRT_WORD" ] && [ "$WRT_WORD" != "none" ]; then
+		sed -i "s/encryption = 'none';/encryption = 'psk2+ccmp';/g" $WIFI_UC
+		sed -i "s/encryption = 'owe';/encryption = 'sae';/g" $WIFI_UC
+	fi
 fi
 
 CFG_FILE="./package/base-files/files/bin/config_generate"
