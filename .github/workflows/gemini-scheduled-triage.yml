@@ -1,8 +1,10 @@
 name: '📋 Gemini Scheduled Issue Triage'
 
 on:
-  schedule:
-    - cron: '0 * * * *' # Runs every hour
+  # Disabled: this fork has GitHub Issues disabled, so an hourly schedule
+  # spams failing runs in the Actions log. Re-enable after enabling Issues.
+  # schedule:
+  #   - cron: '0 * * * *'
   pull_request:
     branches:
       - 'main'
@@ -27,6 +29,7 @@ defaults:
 
 jobs:
   triage:
+    if: ${{ github.event.repository.has_issues }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 7
     permissions:
@@ -70,13 +73,21 @@ jobs:
           GITHUB_REPOSITORY: '${{ github.repository }}'
           GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN || github.token }}'
         run: |-
+          HAS_ISSUES="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues')"
+          if [ "${HAS_ISSUES}" != "true" ]; then
+            echo "ℹ️ Issues are disabled on ${GITHUB_REPOSITORY}; skipping triage."
+            echo "issues_to_triage=[]" >> "${GITHUB_OUTPUT}"
+            echo "issue_numbers=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
           echo '🔍 Finding unlabeled issues and issues marked for triage...'
           ISSUES="$(gh issue list \
             --state 'open' \
             --search 'no:label label:"status/needs-triage"' \
             --json number,title,body \
             --limit '100' \
-            --repo "${GITHUB_REPOSITORY}"
+            --repo "${GITHUB_REPOSITORY}" | jq -c '.'
           )"
 
           echo '📝 Setting output for GitHub Actions...'
