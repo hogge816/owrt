@@ -37,6 +37,17 @@ on:
       WRT_SOURCE:
         required: true
         type: string
+      WRT_SOURCE_REV:
+        required: false
+        type: string
+      WRT_RUNNER:
+        required: false
+        default: ubuntu-latest
+        type: string
+      WRT_ARTIFACT_ONLY:
+        required: false
+        default: false
+        type: boolean
       WRT_PACKAGE:
         required: false
         type: string
@@ -57,13 +68,14 @@ env:
   WRT_REPO: ${{inputs.WRT_REPO}}
   WRT_BRANCH: ${{inputs.WRT_BRANCH}}
   WRT_SOURCE: ${{inputs.WRT_SOURCE}}
+  WRT_SOURCE_REV: ${{inputs.WRT_SOURCE_REV}}
   WRT_PACKAGE: ${{inputs.WRT_PACKAGE}}
   WRT_TEST: ${{inputs.WRT_TEST}}
 
 jobs:
   core:
     name: ${{inputs.WRT_SOURCE}}
-    runs-on: ubuntu-latest
+    runs-on: ${{inputs.WRT_RUNNER}}
     outputs:
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
@@ -82,6 +94,9 @@ jobs:
           sudo -E apt -yqq autoclean
           sudo -E apt -yqq clean
           sudo -E apt -yqq install dos2unix libfuse-dev
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+            sudo -E apt -yqq install squashfs-tools
+          fi
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
           sudo -E systemctl daemon-reload
           sudo -E timedatectl set-timezone "Asia/Shanghai"
@@ -99,6 +114,9 @@ jobs:
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
           WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+            WRT_CACHE_PREFIX+="-cr1000a-6.18"
+          fi
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
           {
@@ -118,10 +136,18 @@ jobs:
       - name: Clone Code
         id: clone-code
         run: |
-          git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO ./wrt/
+          if [[ -n "$WRT_SOURCE_REV" ]]; then
+            [[ "$WRT_SOURCE_REV" =~ ^[0-9a-f]{40}$ ]]
+            git -C ./wrt init -q
+            git -C ./wrt fetch --depth=1 "$WRT_REPO" "$WRT_SOURCE_REV"
+            git -C ./wrt checkout --detach FETCH_HEAD
+          else
+            git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" ./wrt/
+          fi
 
           cd ./wrt/
           WRT_HASH=$(git rev-parse HEAD)
+          [[ -z "$WRT_SOURCE_REV" || "$WRT_HASH" == "$WRT_SOURCE_REV" ]]
           echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
           echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> $GITHUB_ENV
           echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
@@ -129,8 +155,19 @@ jobs:
           # GitHub Action 移除国内下载源
           PROJECT_MIRRORS_FILE="./scripts/projectsmirrors.json"
           if [ -f "$PROJECT_MIRRORS_FILE" ]; then
-            sed -i '/.cn\//d; /tencent/d; /aliyun/d' "$PROJECT_MIRRORS_FILE"
+            if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+              jq 'with_entries(.value |= map(select(test("\\.cn/|tencent|aliyun") | not)))' \
+                "$PROJECT_MIRRORS_FILE" > "$PROJECT_MIRRORS_FILE.filtered"
+              mv "$PROJECT_MIRRORS_FILE.filtered" "$PROJECT_MIRRORS_FILE"
+            else
+              sed -i '/.cn\//d; /tencent/d; /aliyun/d' "$PROJECT_MIRRORS_FILE"
+            fi
           fi
+
+      - name: Apply CR1000A 6.18 wired fix
+        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" apply ./wrt
 
       - name: Check Scripts
         run: |
@@ -186,6 +223,11 @@ jobs:
 
           make defconfig -j$(nproc) && make clean -j$(nproc)
 
+      - name: Check resolved CR1000A config
+        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" config ./wrt
+
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
         run: |
@@ -223,6 +265,7 @@ jobs:
           echo "======================="
 
       - name: Package Firmware
+        if: ${{ !inputs.WRT_ARTIFACT_ONLY }}
         run: |
           cd ./wrt/ && mkdir ./upload/
 
@@ -247,6 +290,7 @@ jobs:
           fi
 
       - name: Release Firmware
+        if: ${{ !inputs.WRT_ARTIFACT_ONLY }}
         uses: softprops/action-gh-release@master
         with:
           tag_name: ${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{env.WRT_BRANCH}}-${{env.WRT_DATE}}
@@ -274,10 +318,24 @@ jobs:
             内核版本：${{env.WRT_KVER}}
             插件列表：${{env.WRT_LIST}}
 
+      - name: Verify and collect CR1000A test output
+        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES' && inputs.WRT_ARTIFACT_ONLY}}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST"
+
+      - name: Upload test artifact (no Release)
+        if: ${{inputs.WRT_ARTIFACT_ONLY}}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{env.WRT_CONFIG}}-${{github.run_id}}
+          path: ./wrt/upload/
+          if-no-files-found: error
+          retention-days: 14
+
   cache-rollover:
     name: Roll cache generations
     needs: core
-    if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
+    if: ${{ !inputs.WRT_TEST && !inputs.WRT_ARTIFACT_ONLY && needs.core.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: wrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}

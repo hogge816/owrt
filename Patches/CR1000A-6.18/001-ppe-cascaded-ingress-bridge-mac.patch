@@ -1,0 +1,22 @@
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c
+index 73d6556..f01c809 100644
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/qca_ppe_flow_offload.c
+@@ -701,7 +701,16 @@ static int ppe_flow_port_by_ifindex(struct qca_ppe_priv *priv, int ifindex,
+ 					QCA_PPE_DSA_RX_VID_BASE) |
+ 				       (dp->ds->index << 5) | dp->index;
+ 		if (ingress_mac) {
+-			ether_addr_copy(ingress_mac, dp->user->dev_addr);
++			struct net_device *master;
++
++			/* A bridged client uses the bridge MAC as its L3
++			 * destination, not the switch user port MAC. Copy
++			 * it before releasing RCU; do not retain the master.
++			 */
++			master = netdev_master_upper_dev_get_rcu(dev);
++			if (!master || !netif_is_bridge_master(master))
++				master = dev;
++			ether_addr_copy(ingress_mac, master->dev_addr);
+ 		}
+ 		ret = cp->index;
+ 		break;

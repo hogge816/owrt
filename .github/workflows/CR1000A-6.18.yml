@@ -1,0 +1,33 @@
+name: CR1000A-6.18
+
+on:
+  push:
+    branches: [cr1000a-6.18]
+  workflow_dispatch:
+    inputs:
+      TEST:
+        description: Resolve and check the device config without building firmware.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  cr1000a:
+    uses: ./.github/workflows/WRT-CORE.yml
+    with:
+      WRT_CONFIG: CR1000A-6.18-WIFI-YES
+      WRT_THEME: aurora
+      WRT_NAME: CR1000A
+      WRT_SSID: CR1000A-TEST
+      WRT_WORD: '12345678'
+      WRT_IP: 192.168.10.1
+      WRT_PW: unset
+      WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
+      WRT_BRANCH: owrt
+      WRT_SOURCE: VIKINGYFY/immortalwrt
+      WRT_SOURCE_REV: 23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310
+      WRT_RUNNER: ubuntu-24.04
+      WRT_ARTIFACT_ONLY: true
+      WRT_TEST: ${{ inputs.TEST || false }}
