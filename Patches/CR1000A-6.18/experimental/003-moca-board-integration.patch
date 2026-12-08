@@ -1,0 +1,32 @@
+diff --git a/target/linux/qualcommax/image/ipq807x.mk b/target/linux/qualcommax/image/ipq807x.mk
+index ea61827..be2a782 100644
+--- a/target/linux/qualcommax/image/ipq807x.mk
++++ b/target/linux/qualcommax/image/ipq807x.mk
+@@ -761,6 +761,7 @@ define Device/verizon_cr1000a
+ 	SOC := ipq8072
+ 	DEVICE_DTS_CONFIG := config@verizon_cr1000a
+ 	DEVICE_PACKAGES := ipq-wifi-verizon_cr1000a ath11k-firmware-qcn9074-ddwrt \
+-		kmod-dsa-rtl9303-spi cr1000a-recovery
++		kmod-dsa-rtl9303-spi cr1000a-recovery \
++		kmod-phy-mxl371x mxl-firmware-verizon-cr1000a luci-app-moca
+ endef
+ TARGET_DEVICES += verizon_cr1000a
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
+index 2bad817..cb2051b 100755
+--- a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
+@@ -49,11 +49,13 @@ ipq807x_setup_interfaces()
+ 	redmi,ax6|\
+ 	redmi,ax6-stock|\
+ 	spectrum,sax1v1k|\
+-	verizon,cr1000a|\
+ 	xiaomi,ax3600|\
+ 	xiaomi,ax3600-stock)
+ 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+ 		;;
++	verizon,cr1000a)
++		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 moca" "wan"
++		;;
+ 	edimax,cax1800|\
+ 	netgear,wax218|\
+ 	netgear,wax620|\

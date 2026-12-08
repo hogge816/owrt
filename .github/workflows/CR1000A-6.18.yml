@@ -9,6 +9,10 @@ on:
         description: Resolve and check the device config without building firmware.
         type: boolean
         default: false
+      MOCA:
+        description: Include pinned MoCA 2.5G driver (tsg2k2/kmod-phy-mxl371x) and luci-app-moca.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,3 +35,4 @@ jobs:
       WRT_RUNNER: ubuntu-24.04
       WRT_ARTIFACT_ONLY: true
       WRT_TEST: ${{ inputs.TEST || false }}
+      WRT_MOCA: ${{ inputs.MOCA || false }}

@@ -55,6 +55,10 @@ on:
         required: false
         default: false
         type: boolean
+      WRT_MOCA:
+        required: false
+        default: false
+        type: boolean
 
 env:
   GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
@@ -71,6 +75,7 @@ env:
   WRT_SOURCE_REV: ${{inputs.WRT_SOURCE_REV}}
   WRT_PACKAGE: ${{inputs.WRT_PACKAGE}}
   WRT_TEST: ${{inputs.WRT_TEST}}
+  WRT_MOCA: ${{inputs.WRT_MOCA}}
 
 jobs:
   core:
@@ -209,6 +214,11 @@ jobs:
           $GITHUB_WORKSPACE/Scripts/Packages.sh
           $GITHUB_WORKSPACE/Scripts/Handles.sh
 
+      - name: Apply CR1000A 6.18 MoCA packages
+        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES' && inputs.WRT_MOCA}}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" moca ./wrt
+
       - name: Custom Settings
         run: |
           cd ./wrt/
@@ -218,6 +228,9 @@ jobs:
           else
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt $GITHUB_WORKSPACE/Config/GENERAL.txt >> .config
           fi
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_MOCA" == true ]]; then
+            cat $GITHUB_WORKSPACE/Config/CR1000A-6.18-MOCA.txt >> .config
+          fi
 
           $GITHUB_WORKSPACE/Scripts/Settings.sh
 
@@ -226,7 +239,7 @@ jobs:
       - name: Check resolved CR1000A config
         if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
         run: |
-          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" config ./wrt
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" config ./wrt "$WRT_MOCA"
 
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
@@ -321,13 +334,13 @@ jobs:
       - name: Verify and collect CR1000A test output
         if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES' && inputs.WRT_ARTIFACT_ONLY}}
         run: |
-          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST"
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST" "$WRT_MOCA"
 
       - name: Upload test artifact (no Release)
         if: ${{inputs.WRT_ARTIFACT_ONLY}}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{env.WRT_CONFIG}}-${{github.run_id}}
+          name: ${{env.WRT_CONFIG}}${{ inputs.WRT_MOCA && '-moca' || '' }}-${{github.run_id}}
           path: ./wrt/upload/
           if-no-files-found: error
           retention-days: 14

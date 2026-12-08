@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GATE = ROOT / 'Scripts/CR1000A-6.18.sh'
 SEED = ROOT / 'Config/CR1000A-6.18-WIFI-YES.txt'
+MOCA_SEED = ROOT / 'Config/CR1000A-6.18-MOCA.txt'
 
 
 class ConfigGateTests(unittest.TestCase):
@@ -19,6 +20,7 @@ class ConfigGateTests(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.source = Path(self.scratch.name)
         self.seed = SEED.read_text()
+        self.moca_seed = MOCA_SEED.read_text()
         self.kconfig = self.source / '.config'
         self.env = {**os.environ, 'WRT_HASH': '23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310'}
 
@@ -59,6 +61,28 @@ class ConfigGateTests(unittest.TestCase):
         result = self.gate('collect', 'false')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exactly one CR1000A sysupgrade', result.stderr)
+
+    def test_moca_config_accepts_all_required_packages(self):
+        self.kconfig.write_text(self.seed + self.moca_seed)
+        result = self.gate('config', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_moca_config_rejects_dropped_package(self):
+        dropped = self.moca_seed.replace('CONFIG_PACKAGE_luci-app-moca=y',
+                                         '# CONFIG_PACKAGE_luci-app-moca is not set')
+        self.kconfig.write_text(self.seed + dropped)
+        result = self.gate('config', 'true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_PACKAGE_luci-app-moca=y', result.stderr)
+
+    def test_moca_collect_records_pinned_revisions(self):
+        self.kconfig.write_text(self.seed + self.moca_seed)
+        result = self.gate('collect', 'true', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source_txt = (self.source / 'upload/source.txt').read_text()
+        self.assertIn('moca=true', source_txt)
+        self.assertIn('mxl371x=cea457325c9d0f0b3057092e32e6a084e67fec73', source_txt)
+        self.assertIn('luci-app-moca=3e58e6f0ac7682ad7d0df5526ac52ac0ebe5bc70', source_txt)
 
 
 if __name__ == '__main__':

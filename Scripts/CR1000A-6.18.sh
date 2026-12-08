@@ -5,11 +5,34 @@ set -euo pipefail
 readonly source_rev=23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
+
+# Optional MoCA stage: pinned upstream packages, never floating HEAD.
+readonly mxl_repo=${CR1000A_MXL_REPO:-https://github.com/tsg2k2/kmod-phy-mxl371x.git}
+readonly mxl_rev=cea457325c9d0f0b3057092e32e6a084e67fec73
+readonly luci_repo=${CR1000A_LUCI_MOCA_REPO:-https://github.com/tsg2k2/luci-app-moca.git}
+readonly luci_rev=3e58e6f0ac7682ad7d0df5526ac52ac0ebe5bc70
+readonly moca_packages=(kmod-phy-mxl371x mxl-firmware mxl-firmware-verizon-cr1000a luci-app-moca)
 
 fail() { printf 'CR1000A: %s\n' "$*" >&2; exit 1; }
 
+require_source() {
+    [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
+    grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
+    grep -Fxq 'LINUX_VERSION-6.18 = .60' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
+}
+
+# Fetch exactly one pinned commit of a repository into $3.
+fetch_pinned() {
+    local url=$1 rev=$2 dest=$3
+    git init -q "$dest"
+    git -C "$dest" fetch -q --depth 1 "$url" "$rev"
+    git -C "$dest" checkout -q --detach FETCH_HEAD
+    [[ "$(git -C "$dest" rev-parse HEAD)" == "$rev" ]] || fail "unexpected revision from $url"
+}
+
 check_config() {
-    local symbol devices
+    local symbol devices pkg
     for symbol in CONFIG_TARGET_qualcommax=y CONFIG_TARGET_qualcommax_ipq807x=y \
                   CONFIG_TARGET_MULTI_PROFILE=y CONFIG_PACKAGE_kmod-nss-wifi-drv=y \
                   CONFIG_ATH11K_NSS_WIFI=y; do
@@ -17,31 +40,64 @@ check_config() {
     done
     devices=$(grep -E '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
     [[ "$devices" == "$device" ]] || fail 'resolved config must select only the CR1000A'
+    if [[ "${1:-false}" == true ]]; then
+        for pkg in "${moca_packages[@]}"; do
+            grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || fail "MoCA build requires CONFIG_PACKAGE_$pkg=y"
+        done
+    fi
 }
 
-[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|config|collect> <source-dir> [true|false]'
+[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|moca|config|collect> <source-dir> [args]'
 action=$1
 cd -- "$2"
 case "$action" in
     apply)
-        [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
-        grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
-        grep -Fxq 'LINUX_VERSION-6.18 = .60' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
-        first_patch="$repo_dir/Patches/CR1000A-6.18/001-ppe-cascaded-ingress-bridge-mac.patch"
+        require_source
+        first_patch="$patch_dir/001-ppe-cascaded-ingress-bridge-mac.patch"
         git apply --check "$first_patch"
         git apply "$first_patch"
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
         ;;
+    moca)
+        # Opt-in only (MOCA workflow input). Needs network; run after `apply`.
+        require_source
+        for p in moca-rtl9303-hisgmii 003-moca-board-integration; do
+            git apply --check "$patch_dir/experimental/$p.patch"
+            git apply "$patch_dir/experimental/$p.patch"
+        done
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        fetch_pinned "$mxl_repo" "$mxl_rev" "$work/mxl"
+        fetch_pinned "$luci_repo" "$luci_rev" "$work/luci"
+        git -C "$work/mxl" apply "$patch_dir/experimental/mxl371x-linux-6.18-hwmon.patch"
+        for f in kernel/phy-mxl371x/Makefile firmware/mxl-firmware/ccpu.elf.leucadia \
+                 firmware/mxl-firmware/verizon-cr1000a/clink.bin; do
+            [[ -s "$work/mxl/$f" ]] || fail "pinned MoCA source lacks $f"
+        done
+        [[ -s "$work/luci/luci-app-moca/Makefile" ]] || fail 'pinned luci-app-moca lacks Makefile'
+        mkdir -p package/firmware
+        rm -rf package/kernel/phy-mxl371x package/firmware/mxl-firmware package/luci-app-moca
+        cp -r "$work/mxl/kernel/phy-mxl371x" package/kernel/phy-mxl371x
+        cp -r "$work/mxl/firmware/mxl-firmware" package/firmware/mxl-firmware
+        cp -r "$work/luci/luci-app-moca" package/luci-app-moca
+        # Force OpenWrt defconfig to rescan newly added packages and ipq807x.mk.
+        rm -rf tmp/.packageinfo tmp/.targetinfo tmp/info
+        ;;
     config)
-        check_config
+        check_config "${3:-false}"
         ;;
     collect)
         [[ "${WRT_HASH:-}" == "$source_rev" ]] || fail 'unexpected CI source revision'
-        check_config
         [[ "${3:-}" == true || "${3:-}" == false ]] || fail 'collect requires a config-only boolean'
+        moca=${4:-false}
+        [[ "$moca" == true || "$moca" == false ]] || fail 'collect MoCA flag must be true or false'
+        check_config "$moca"
         mkdir upload
         cp -- .config upload/resolved.config
-        printf 'openwrt=%s\nbuilder=%s\n' "$WRT_HASH" "${GITHUB_SHA:-local}" > upload/source.txt
+        printf 'openwrt=%s\nbuilder=%s\nmoca=%s\n' "$WRT_HASH" "${GITHUB_SHA:-local}" "$moca" > upload/source.txt
+        if [[ "$moca" == true ]]; then
+            printf 'mxl371x=%s\nluci-app-moca=%s\n' "$mxl_rev" "$luci_rev" >> upload/source.txt
+        fi
         if [[ "$3" == false ]]; then
             shopt -s nullglob
             target=bin/targets/qualcommax/ipq807x
@@ -55,8 +111,10 @@ case "$action" in
             # Verify the actual sysupgrade, and do not offer an untested factory image.
             rootfs="$target/.cr1000a-root-checked.squashfs"
             tar --extract --to-stdout --file "${images[0]}" sysupgrade-verizon_cr1000a/root > "$rootfs"
-            for pkg in kmod-dsa-rtl9303-spi kmod-nss-wifi-drv ipq-wifi-verizon_cr1000a \
-                       ath11k-firmware-qcn9074-ddwrt nikki ddns-go rtp2httpd miniupnpd-nftables; do
+            checked=(kmod-dsa-rtl9303-spi kmod-nss-wifi-drv ipq-wifi-verizon_cr1000a
+                     ath11k-firmware-qcn9074-ddwrt nikki ddns-go rtp2httpd miniupnpd-nftables)
+            [[ "$moca" == true ]] && checked+=("${moca_packages[@]}")
+            for pkg in "${checked[@]}"; do
                 unsquashfs -cat "$rootfs" "lib/apk/packages/$pkg.list" > /dev/null \
                     || fail "missing $pkg in CR1000A rootfs"
             done
