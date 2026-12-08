@@ -8,3 +8,4 @@ CONFIG_ATH11K_NSS_WIFI=y
 # 插件
 CONFIG_PACKAGE_luci-app-openlist2=y
 CONFIG_PACKAGE_luci-app-samba4=y
+CONFIG_PACKAGE_luci-app-oaf=y
