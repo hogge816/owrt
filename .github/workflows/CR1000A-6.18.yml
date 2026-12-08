@@ -10,7 +10,7 @@ on:
         type: boolean
         default: false
       MOCA:
-        description: Include pinned MoCA 2.5G driver (tsg2k2/kmod-phy-mxl371x) and luci-app-moca.
+        description: Include MoCA 2.5 for manual builds (branch pushes always include it).
         type: boolean
         default: false
 
@@ -35,4 +35,4 @@ jobs:
       WRT_RUNNER: ubuntu-24.04
       WRT_ARTIFACT_ONLY: true
       WRT_TEST: ${{ inputs.TEST || false }}
-      WRT_MOCA: ${{ inputs.MOCA || false }}
+      WRT_MOCA: ${{ github.event_name == 'push' || inputs.MOCA }}

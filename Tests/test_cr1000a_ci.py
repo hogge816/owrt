@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +84,14 @@ class ConfigGateTests(unittest.TestCase):
         self.assertIn('moca=true', source_txt)
         self.assertIn('mxl371x=cea457325c9d0f0b3057092e32e6a084e67fec73', source_txt)
         self.assertIn('luci-app-moca=3e58e6f0ac7682ad7d0df5526ac52ac0ebe5bc70', source_txt)
+
+    def test_branch_push_builds_the_moca_variant(self):
+        workflow = (ROOT / '.github/workflows/CR1000A-6.18.yml').read_text()
+        self.assertRegex(workflow, re.compile(r"^\s*WRT_MOCA: \$\{\{ github\.event_name == 'push' \|\| inputs\.MOCA \}\}$", re.M))
+
+    def test_moca_packages_only_in_opt_in_seed(self):
+        overlap = set(self.seed.splitlines()) & set(self.moca_seed.splitlines())
+        self.assertFalse({line for line in overlap if line.startswith('CONFIG_PACKAGE_')})
 
 
 if __name__ == '__main__':

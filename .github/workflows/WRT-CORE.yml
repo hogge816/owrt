@@ -100,7 +100,7 @@ jobs:
           sudo -E apt -yqq clean
           sudo -E apt -yqq install dos2unix libfuse-dev
           if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
-            sudo -E apt -yqq install squashfs-tools
+            sudo -E apt -yqq install squashfs-tools device-tree-compiler u-boot-tools
           fi
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
           sudo -E systemctl daemon-reload
@@ -169,7 +169,7 @@ jobs:
             fi
           fi
 
-      - name: Apply CR1000A 6.18 wired fix
+      - name: Apply CR1000A wired fix and wireless defaults
         if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
         run: |
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" apply ./wrt

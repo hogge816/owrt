@@ -53,9 +53,10 @@ cd -- "$2"
 case "$action" in
     apply)
         require_source
-        first_patch="$patch_dir/001-ppe-cascaded-ingress-bridge-mac.patch"
-        git apply --check "$first_patch"
-        git apply "$first_patch"
+        for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults; do
+            git apply --check "$patch_dir/$p.patch"
+            git apply "$patch_dir/$p.patch"
+        done
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
         ;;
     moca)
@@ -118,6 +119,32 @@ case "$action" in
                 unsquashfs -cat "$rootfs" "lib/apk/packages/$pkg.list" > /dev/null \
                     || fail "missing $pkg in CR1000A rootfs"
             done
+            wireless=$(unsquashfs -cat "$rootfs" lib/wifi/mac80211.uc)
+            grep -Fq '== "verizon,cr1000a"' <<< "$wireless" || fail 'missing CR1000A wireless defaults'
+            grep -Fq 'cr1000a && band_name' <<< "$wireless" || fail 'missing 6 GHz default disable'
+            firewall=$(unsquashfs -cat "$rootfs" etc/config/firewall)
+            for option in flow_offloading flow_offloading_hw; do
+                grep -Eq "^[[:space:]]*option[[:space:]]+$option[[:space:]]+'?1'?[[:space:]]*$" <<< "$firewall" \
+                    || fail "missing enabled firewall option $option"
+            done
+            nss=$(unsquashfs -cat "$rootfs" etc/config/nss-wifi)
+            grep -Eq "^[[:space:]]*option[[:space:]]+offload[[:space:]]+'?1'?[[:space:]]*$" <<< "$nss" \
+                || fail 'NSS offload is not enabled by default'
+            [[ "$(unsquashfs -cat "$rootfs" usr/share/nss-wifi/wlan)" == 1 ]] || fail 'NSS lacks WLAN support'
+
+            if [[ "$moca" == true ]]; then
+                for f in lib/modules/6.18.60/mxl371x.ko lib/modules/6.18.60/rtl9303-pcs.ko \
+                         lib/firmware/ccpu.elf.leucadia lib/firmware/{clink,mcast,rlapm,endet,sapm,rssi,platform}.bin; do
+                    unsquashfs -cat "$rootfs" "$f" > /dev/null || fail "missing MoCA file $f"
+                done
+                fit="$target/.cr1000a-kernel.itb"
+                dtb="$target/.cr1000a-moca.dtb"
+                tar --extract --to-stdout --file "${images[0]}" sysupgrade-verizon_cr1000a/kernel > "$fit"
+                [[ "$(fdtget -t s "$fit" /configurations default)" == config@verizon_cr1000a ]] \
+                    || fail 'unexpected FIT default configuration'
+                dumpimage -T flat_dt -p 1 -o "$dtb" "$fit"
+                python3 "$repo_dir/Tests/test_cr1000a_moca_dtb.py" "$dtb"
+            fi
 
             cp -- "${images[0]}" "${manifests[0]}" upload/
         fi
