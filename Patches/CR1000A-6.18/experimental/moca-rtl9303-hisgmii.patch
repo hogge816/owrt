@@ -1,0 +1,103 @@
+diff --git a/package/kernel/rtl9303/src/rtl9303-pcs.c b/package/kernel/rtl9303/src/rtl9303-pcs.c
+index c08e4ea..a408a81 100644
+--- a/package/kernel/rtl9303/src/rtl9303-pcs.c
++++ b/package/kernel/rtl9303/src/rtl9303-pcs.c
+@@ -85,6 +85,7 @@
+ #define RTPCS_93XX_SDS_MODE_QSGMII		0x06
+ #define RTPCS_93XX_SDS_MODE_USXGMII		0x0d
+ #define RTPCS_93XX_SDS_MODE_XSGMII		0x10
++#define RTPCS_93XX_SDS_MODE_HISGMII		0x12
+ #define RTPCS_93XX_SDS_MODE_2500BASEX		0x16
+ #define RTPCS_93XX_SDS_MODE_10GBASER		0x1a
+ #define RTPCS_93XX_SDS_MODE_OFF			0x1f
+@@ -403,6 +404,7 @@ struct rtpcs_serdes {
+ 	u8 id;
+ 	u8 num_of_links;
+ 	bool first_start;
++	bool hisgmii;
+ };
+ 
+ struct rtpcs_ctrl {
+@@ -863,6 +865,8 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
+ 		return -EINVAL;
+ 
+ 	val = cfg->sds_hw_mode_vals[hw_mode];
++	if (sds->hisgmii && hw_mode == RTPCS_SDS_MODE_2500BASEX)
++		val = RTPCS_93XX_SDS_MODE_HISGMII;
+ 	if (val < 0)
+ 		return -EOPNOTSUPP;
+ 
+@@ -1769,6 +1773,8 @@ static int rtpcs_93xx_sds_set_ip_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_m
+ 		return -EINVAL;
+ 
+ 	raw = sds->ctrl->cfg->sds_hw_mode_vals[hw_mode];
++	if (sds->hisgmii && hw_mode == RTPCS_SDS_MODE_2500BASEX)
++		raw = RTPCS_93XX_SDS_MODE_HISGMII;
+ 	if (raw < 0)
+ 		return -EOPNOTSUPP;
+ 
+@@ -3153,6 +3159,10 @@ static int rtpcs_930x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
+ {
+ 	int attempt, ret;
+ 
++	/* The fixed MXL3711 partner does not assert RX signal detect. */
++	if (sds->hisgmii && hw_mode == RTPCS_SDS_MODE_2500BASEX)
++		return rtpcs_sds_write_mask(sds, PAGE_SDS, 0x02, BIT(8), BIT(8));
++
+ 	if (hw_mode == RTPCS_SDS_MODE_QSGMII)
+ 		return 0;
+ 
+@@ -4540,6 +4550,8 @@ static int rtpcs_probe(struct platform_device *pdev)
+ 
+ 		sds = &ctrl->serdes[sds_id];
+ 		sds->fwnode = fwnode_handle_get(child);
++		sds->hisgmii = device_is_compatible(dev, "realtek,rtl9303-spi-pcs") &&
++			      fwnode_property_present(child, "realtek,hisgmii");
+ 		ret = devm_add_action_or_reset(dev, rtpcs_sds_put_fwnode, sds);
+ 		if (ret)
+ 			return ret;
+diff --git a/target/linux/qualcommax/dts/ipq8072-cr1000a.dts b/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
+index d7f1928..384ba43 100644
+--- a/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
++++ b/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
+@@ -213,6 +213,12 @@
+ 				#pcs-cells = <1>;
+ 			};
+ 
++			rtl9303_sds7: serdes@7 {
++				reg = <7>;
++				#pcs-cells = <1>;
++				realtek,hisgmii;
++			};
++
+ 			rtl9303_sds9: serdes@9 {
+ 				reg = <9>;
+ 				#pcs-cells = <1>;
+@@ -248,6 +254,14 @@
+ 				pcs-handle = <&rtl9303_sds6 0>;
+ 			};
+ 
++			port@19 {
++				reg = <25>;
++				label = "moca";
++				phy-mode = "2500base-x";
++				phy-handle = <&mxl3711>;
++				pcs-handle = <&rtl9303_sds7 0>;
++			};
++
+ 			port@1b {
+ 				reg = <27>;
+ 				ethernet = <&swport5>;
+@@ -312,9 +326,10 @@
+ 	};
+ 
+ 	mxl3711: ethernet-phy@f {
+-		//compatible = "ethernet-phy-ieee802.3-c45";
+ 		reg = <0x0f>;
+-		// reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
++		reset-gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
++		reset-assert-us = <5000>;
++		reset-deassert-us = <50000>;
+ 	};
+ };
+ 

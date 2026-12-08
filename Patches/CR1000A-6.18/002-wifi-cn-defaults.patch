@@ -1,0 +1,32 @@
+diff --git a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+index edc6f26..7909840 100644
+--- a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
++++ b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+@@ -29,6 +29,7 @@ function provision_country_get() {
+ }
+ 
+ let provision_country = provision_country_get();
++let cr1000a = trim(readfile("/tmp/sysinfo/board_name") ?? "") == "verizon,cr1000a";
+ 
+ let idx = 0;
+ let commit;
+@@ -112,7 +113,9 @@ for (let phy_name, phy in wlan) {
+ 			num_global_macaddr = wlan.defaults.ssids?.[band_name]?.mac_count;
+ 		}
+ 
+-		if (provision_country)
++		if (cr1000a)
++			country = "CN";
++		else if (provision_country)
+ 			country = provision_country;
+ 
+ 		if (!country && band_name != '2g')
+@@ -128,7 +131,7 @@ set ${s}.band='${band_name}'
+ set ${s}.channel='${channel}'
+ set ${s}.htmode='${htmode}'
+ set ${s}.country='${country || 'CN'}'
+-set ${s}.num_global_macaddr='${num_global_macaddr || ''}'
++set ${s}.num_global_macaddr='${num_global_macaddr || ''}'${cr1000a && band_name == '6g' ? `\nset ${s}.disabled='1'` : ''}
+ 
+ set ${si}=wifi-iface
+ set ${si}.device='${name}'
