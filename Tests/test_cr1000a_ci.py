@@ -93,6 +93,20 @@ class ConfigGateTests(unittest.TestCase):
         overlap = set(self.seed.splitlines()) & set(self.moca_seed.splitlines())
         self.assertFalse({line for line in overlap if line.startswith('CONFIG_PACKAGE_')})
 
+    def test_vantage_requires_dashboard_and_records_pin(self):
+        self.env['WRT_THEME'] = 'vantage'
+        theme = self.seed + 'CONFIG_PACKAGE_luci-theme-vantage=y\n'
+        self.kconfig.write_text(theme)
+        result = self.gate('config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_PACKAGE_luci-app-vantage=y', result.stderr)
+
+        self.kconfig.write_text(theme + 'CONFIG_PACKAGE_luci-app-vantage=y\n')
+        result = self.gate('collect', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('vantage=c17fd6bc6369f9ba9a4d917eeaf8e1c909ddef78',
+                      (self.source / 'upload/source.txt').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

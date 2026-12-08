@@ -6,6 +6,8 @@ readonly source_rev=23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
+readonly vantage_rev=c17fd6bc6369f9ba9a4d917eeaf8e1c909ddef78
+readonly vantage_packages=(luci-theme-vantage luci-app-vantage)
 
 # Optional MoCA stage: pinned upstream packages, never floating HEAD.
 readonly mxl_repo=${CR1000A_MXL_REPO:-https://github.com/tsg2k2/kmod-phy-mxl371x.git}
@@ -40,6 +42,11 @@ check_config() {
     done
     devices=$(grep -E '^CONFIG_TARGET_DEVICE_.*=y$' .config || true)
     [[ "$devices" == "$device" ]] || fail 'resolved config must select only the CR1000A'
+    if [[ "${WRT_THEME:-}" == vantage ]]; then
+        for pkg in "${vantage_packages[@]}"; do
+            grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || fail "Vantage build requires CONFIG_PACKAGE_$pkg=y"
+        done
+    fi
     if [[ "${1:-false}" == true ]]; then
         for pkg in "${moca_packages[@]}"; do
             grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || fail "MoCA build requires CONFIG_PACKAGE_$pkg=y"
@@ -47,7 +54,7 @@ check_config() {
     fi
 }
 
-[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|moca|config|collect> <source-dir> [args]'
+[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|vantage|moca|config|collect> <source-dir> [args]'
 action=$1
 cd -- "$2"
 case "$action" in
@@ -58,6 +65,17 @@ case "$action" in
             git apply "$patch_dir/$p.patch"
         done
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
+        ;;
+    vantage)
+        require_source
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        fetch_pinned https://github.com/anothaDev/luci-theme-vantage.git "$vantage_rev" "$work/vantage"
+        for pkg in "${vantage_packages[@]}"; do
+            [[ -s "$work/vantage/$pkg/Makefile" ]] || fail "pinned Vantage source lacks $pkg"
+            [[ ! -e "package/$pkg" ]] || fail "duplicate package/$pkg"
+            cp -r -- "$work/vantage/$pkg" "package/$pkg"
+        done
         ;;
     moca)
         # Opt-in only (MOCA workflow input). Needs network; run after `apply`.
@@ -96,6 +114,9 @@ case "$action" in
         mkdir upload
         cp -- .config upload/resolved.config
         printf 'openwrt=%s\nbuilder=%s\nmoca=%s\n' "$WRT_HASH" "${GITHUB_SHA:-local}" "$moca" > upload/source.txt
+        if [[ "${WRT_THEME:-}" == vantage ]]; then
+            printf 'vantage=%s\n' "$vantage_rev" >> upload/source.txt
+        fi
         if [[ "$moca" == true ]]; then
             printf 'mxl371x=%s\nluci-app-moca=%s\n' "$mxl_rev" "$luci_rev" >> upload/source.txt
         fi
@@ -115,6 +136,12 @@ case "$action" in
             checked=(kmod-dsa-rtl9303-spi kmod-nss-wifi-drv ipq-wifi-verizon_cr1000a
                      ath11k-firmware-qcn9074-ddwrt nikki ddns-go rtp2httpd miniupnpd-nftables)
             [[ "$moca" == true ]] && checked+=("${moca_packages[@]}")
+            if [[ "${WRT_THEME:-}" == vantage ]]; then
+                checked+=("${vantage_packages[@]}")
+                defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/30_luci-theme-vantage)
+                grep -Fq 'luci.main.mediaurlbase=/luci-static/vantage' <<< "$defaults" \
+                    || fail 'missing Vantage first-boot default'
+            fi
             for pkg in "${checked[@]}"; do
                 unsquashfs -cat "$rootfs" "lib/apk/packages/$pkg.list" > /dev/null \
                     || fail "missing $pkg in CR1000A rootfs"

@@ -22,7 +22,7 @@ jobs:
     uses: ./.github/workflows/WRT-CORE.yml
     with:
       WRT_CONFIG: CR1000A-6.18-WIFI-YES
-      WRT_THEME: aurora
+      WRT_THEME: vantage
       WRT_NAME: CR1000A
       WRT_SSID: CR1000A-TEST
       WRT_WORD: '12345678'
