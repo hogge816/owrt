@@ -1,0 +1,39 @@
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults b/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults
+new file mode 100755
+index 0000000..c5d26f4
+--- /dev/null
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults
+@@ -0,0 +1,33 @@
++#!/bin/sh
++
++[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "verizon,cr1000a" ] || exit 0
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_emmc_nomount)" != "1" ]; then
++	uci -q get fstab.@global[0] >/dev/null || uci -q add fstab global >/dev/null
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q batch <<-EOF
++		set fstab.@global[0].anon_mount='0'
++		commit fstab
++
++		set system.@imm_init[0].cr1000a_emmc_nomount='1'
++		commit system
++	EOF
++fi
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_dns_rebind)" != "1" ]; then
++	if uci -q get dhcp.@dnsmasq[0] >/dev/null; then
++		rebind_domains="$(uci -q get dhcp.@dnsmasq[0].rebind_domain)"
++		case " $rebind_domains " in
++			*" cn.ntp.org.cn "*) ;;
++			*)
++				uci -q add_list dhcp.@dnsmasq[0].rebind_domain='cn.ntp.org.cn'
++				uci -q commit dhcp
++				;;
++		esac
++	fi
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q set system.@imm_init[0].cr1000a_dns_rebind='1'
++	uci -q commit system
++fi
++
++exit 0

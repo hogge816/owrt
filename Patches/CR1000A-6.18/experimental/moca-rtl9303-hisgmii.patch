@@ -88,13 +88,15 @@ index d7f1928..384ba43 100644
  			port@1b {
  				reg = <27>;
  				ethernet = <&swport5>;
-@@ -312,9 +326,10 @@
+@@ -312,9 +326,12 @@
  	};
  
  	mxl3711: ethernet-phy@f {
 -		//compatible = "ethernet-phy-ieee802.3-c45";
  		reg = <0x0f>;
 -		// reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
++		nvmem-cells = <&base_mac 5>;
++		nvmem-cell-names = "mac-address";
 +		reset-gpios = <&tlmm 56 GPIO_ACTIVE_LOW>;
 +		reset-assert-us = <5000>;
 +		reset-deassert-us = <50000>;

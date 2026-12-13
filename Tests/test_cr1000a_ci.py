@@ -114,6 +114,18 @@ class ConfigGateTests(unittest.TestCase):
         self.assertIn('moca-rtl9303-external-mdio', gate_text)
         self.assertIn('test_cr1000a_rtl9303_mdio.py', gate_text)
 
+    def test_stage1_includes_boot_optimization_patches(self):
+        gate_text = GATE.read_text()
+        for name in (
+            '003-cr1000a-dts-boot-cleanups',
+            '004-nss-common-sync-state',
+            '005-cr1000a-boot-defaults',
+        ):
+            patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
+            self.assertTrue(patch.is_file(), f'missing {patch}')
+            self.assertIn(name, gate_text)
+        self.assertIn('test_cr1000a_boot_optimizations.py', gate_text)
+
 
 if __name__ == '__main__':
     unittest.main()

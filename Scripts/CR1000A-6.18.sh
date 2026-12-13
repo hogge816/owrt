@@ -60,11 +60,14 @@ cd -- "$2"
 case "$action" in
     apply)
         require_source
-        for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults; do
+        for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults \
+                 003-cr1000a-dts-boot-cleanups 004-nss-common-sync-state \
+                 005-cr1000a-boot-defaults; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
+        python3 "$repo_dir/Tests/test_cr1000a_boot_optimizations.py" .
         ;;
     vantage)
         require_source
@@ -150,6 +153,10 @@ case "$action" in
             wireless=$(unsquashfs -cat "$rootfs" lib/wifi/mac80211.uc)
             grep -Fq '== "verizon,cr1000a"' <<< "$wireless" || fail 'missing CR1000A wireless defaults'
             grep -Fq 'cr1000a && band_name' <<< "$wireless" || fail 'missing 6 GHz default disable'
+            grep -Fq "channel = '149'" <<< "$wireless" || fail 'missing 5 GHz non-DFS channel default'
+            boot_defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/12-cr1000a-defaults)
+            grep -Fq "anon_mount='0'" <<< "$boot_defaults" || fail 'missing CR1000A anon_mount disable'
+            grep -Fq 'cn.ntp.org.cn' <<< "$boot_defaults" || fail 'missing cn.ntp.org.cn rebind whitelist'
             firewall=$(unsquashfs -cat "$rootfs" etc/config/firewall)
             for option in flow_offloading flow_offloading_hw; do
                 grep -Eq "^[[:space:]]*option[[:space:]]+$option[[:space:]]+'?1'?[[:space:]]*$" <<< "$firewall" \

@@ -1,5 +1,5 @@
 diff --git a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
-index f39d218..cf23f8c 100644
+index f39d218..be5864c 100644
 --- a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 +++ b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 @@ -62,6 +62,7 @@ function generate() {
@@ -19,7 +19,18 @@ index f39d218..cf23f8c 100644
  			let country = uc(configured_country || 'US');
  			let ssids = wlan.defaults?.ssids;
  			let defaults = ssids?.[lower_band]?.ssid ? ssids[lower_band] : ssids?.all;
-@@ -195,7 +196,8 @@ function generate() {
+@@ -190,12 +191,19 @@ function generate() {
+ 					else channels = join(' ', plan.channels);
+ 				}
+ 			}
++			if (cr1000a && band_name == '5G') {
++				channel = '149';
++				htmode = 'HE80';
++				auto_htmode = null;
++				channels = null;
++			}
+ 			let sae = ap_defaults && band_name == '6G';
+ 			set_section(name, 'wifi-device', {
  				type: 'mac80211', ...id, band: lower_band, channel: '' + channel,
  				htmode, auto_htmode, channels, country,
  				radio: radio.index == null ? null : '' + radio.index,
