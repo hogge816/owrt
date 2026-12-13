@@ -23,7 +23,7 @@ class ConfigGateTests(unittest.TestCase):
         self.seed = SEED.read_text()
         self.moca_seed = MOCA_SEED.read_text()
         self.kconfig = self.source / '.config'
-        self.env = {**os.environ, 'WRT_HASH': '23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310'}
+        self.env = {**os.environ, 'WRT_HASH': 'c2c5ad6e3af7f3da4d076c700391ea2dc7c428f4'}
 
     def gate(self, action, *args):
         return subprocess.run(['bash', str(GATE), action, str(self.source), *args],
@@ -106,6 +106,13 @@ class ConfigGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('vantage=c17fd6bc6369f9ba9a4d917eeaf8e1c909ddef78',
                       (self.source / 'upload/source.txt').read_text())
+
+    def test_moca_includes_external_mdio_patch(self):
+        patch = ROOT / 'Patches/CR1000A-6.18/experimental/moca-rtl9303-external-mdio.patch'
+        self.assertTrue(patch.is_file())
+        gate_text = GATE.read_text()
+        self.assertIn('moca-rtl9303-external-mdio', gate_text)
+        self.assertIn('test_cr1000a_rtl9303_mdio.py', gate_text)
 
 
 if __name__ == '__main__':

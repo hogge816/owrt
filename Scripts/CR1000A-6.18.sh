@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-readonly source_rev=23a1cd30b1a3bc3dabe6d1560ee2d2a5d28a3310
+readonly source_rev=c2c5ad6e3af7f3da4d076c700391ea2dc7c428f4
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
@@ -80,10 +80,11 @@ case "$action" in
     moca)
         # Opt-in only (MOCA workflow input). Needs network; run after `apply`.
         require_source
-        for p in moca-rtl9303-hisgmii 003-moca-board-integration; do
+        for p in moca-rtl9303-external-mdio moca-rtl9303-hisgmii 003-moca-board-integration; do
             git apply --check "$patch_dir/experimental/$p.patch"
             git apply "$patch_dir/experimental/$p.patch"
         done
+        python3 "$repo_dir/Tests/test_cr1000a_rtl9303_mdio.py" .
         work=$(mktemp -d)
         trap 'rm -rf "$work"' EXIT
         fetch_pinned "$mxl_repo" "$mxl_rev" "$work/mxl"

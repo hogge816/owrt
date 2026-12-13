@@ -1,32 +1,31 @@
 diff --git a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
-index edc6f26..7909840 100644
+index f39d218..cf23f8c 100644
 --- a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 +++ b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
-@@ -29,6 +29,7 @@ function provision_country_get() {
- }
+@@ -62,6 +62,7 @@ function generate() {
+ 		return 0;
  
- let provision_country = provision_country_get();
-+let cr1000a = trim(readfile("/tmp/sysinfo/board_name") ?? "") == "verizon,cr1000a";
+ 	let provision_country = provision_country_get();
++	let cr1000a = trim(readfile("/tmp/sysinfo/board_name") ?? "") == "verizon,cr1000a";
+ 	let live_plan = stat('/usr/share/schema/wireless.wifi-device.json');
  
- let idx = 0;
- let commit;
-@@ -112,7 +113,9 @@ for (let phy_name, phy in wlan) {
- 			num_global_macaddr = wlan.defaults.ssids?.[band_name]?.mac_count;
- 		}
+ 	let idx = 0;
+@@ -167,7 +168,7 @@ function generate() {
+ 				continue;
  
--		if (provision_country)
-+		if (cr1000a)
-+			country = "CN";
-+		else if (provision_country)
- 			country = provision_country;
- 
- 		if (!country && band_name != '2g')
-@@ -128,7 +131,7 @@ set ${s}.band='${band_name}'
- set ${s}.channel='${channel}'
- set ${s}.htmode='${htmode}'
- set ${s}.country='${country || 'CN'}'
--set ${s}.num_global_macaddr='${num_global_macaddr || ''}'
-+set ${s}.num_global_macaddr='${num_global_macaddr || ''}'${cr1000a && band_name == '6g' ? `\nset ${s}.disabled='1'` : ''}
- 
- set ${si}=wifi-iface
- set ${si}.device='${name}'
+ 			let id = match(phy_name, /^phy[0-9]/) ? { path: phy.path } : { phy: phy_name };
+-			let configured_country = provision_country || wlan.defaults?.country;
++			let configured_country = cr1000a ? 'CN' : (provision_country || wlan.defaults?.country);
+ 			let country = uc(configured_country || 'US');
+ 			let ssids = wlan.defaults?.ssids;
+ 			let defaults = ssids?.[lower_band]?.ssid ? ssids[lower_band] : ssids?.all;
+@@ -195,7 +196,8 @@ function generate() {
+ 				type: 'mac80211', ...id, band: lower_band, channel: '' + channel,
+ 				htmode, auto_htmode, channels, country,
+ 				radio: radio.index == null ? null : '' + radio.index,
+-				num_global_macaddr: '' + (ssids?.[lower_band]?.mac_count || '')
++				num_global_macaddr: '' + (ssids?.[lower_band]?.mac_count || ''),
++				disabled: cr1000a && band_name == '6G' ? '1' : null
+ 			});
+ 			set_section(iface, 'wifi-iface', {
+ 				device: name, network: 'lan', mode: 'ap',

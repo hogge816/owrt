@@ -1,5 +1,5 @@
 diff --git a/package/kernel/rtl9303/src/rtl9303-pcs.c b/package/kernel/rtl9303/src/rtl9303-pcs.c
-index c08e4ea..a408a81 100644
+index d1de14d..07c5930 100644
 --- a/package/kernel/rtl9303/src/rtl9303-pcs.c
 +++ b/package/kernel/rtl9303/src/rtl9303-pcs.c
 @@ -85,6 +85,7 @@
@@ -10,15 +10,15 @@ index c08e4ea..a408a81 100644
  #define RTPCS_93XX_SDS_MODE_2500BASEX		0x16
  #define RTPCS_93XX_SDS_MODE_10GBASER		0x1a
  #define RTPCS_93XX_SDS_MODE_OFF			0x1f
-@@ -403,6 +404,7 @@ struct rtpcs_serdes {
- 	u8 id;
+@@ -404,6 +405,7 @@ struct rtpcs_serdes {
  	u8 num_of_links;
  	bool first_start;
+ 	bool config_failed;
 +	bool hisgmii;
  };
  
  struct rtpcs_ctrl {
-@@ -863,6 +865,8 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
+@@ -864,6 +866,8 @@ static int rtpcs_sds_set_mac_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
  		return -EINVAL;
  
  	val = cfg->sds_hw_mode_vals[hw_mode];
@@ -27,7 +27,7 @@ index c08e4ea..a408a81 100644
  	if (val < 0)
  		return -EOPNOTSUPP;
  
-@@ -1769,6 +1773,8 @@ static int rtpcs_93xx_sds_set_ip_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_m
+@@ -1770,6 +1774,8 @@ static int rtpcs_93xx_sds_set_ip_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_m
  		return -EINVAL;
  
  	raw = sds->ctrl->cfg->sds_hw_mode_vals[hw_mode];
@@ -36,8 +36,8 @@ index c08e4ea..a408a81 100644
  	if (raw < 0)
  		return -EOPNOTSUPP;
  
-@@ -3153,6 +3159,10 @@ static int rtpcs_930x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
- {
+@@ -3156,6 +3162,10 @@ static int rtpcs_930x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
+ 			       sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII;
  	int attempt, ret;
  
 +	/* The fixed MXL3711 partner does not assert RX signal detect. */
@@ -47,7 +47,7 @@ index c08e4ea..a408a81 100644
  	if (hw_mode == RTPCS_SDS_MODE_QSGMII)
  		return 0;
  
-@@ -4540,6 +4550,8 @@ static int rtpcs_probe(struct platform_device *pdev)
+@@ -4558,6 +4568,8 @@ static int rtpcs_probe(struct platform_device *pdev)
  
  		sds = &ctrl->serdes[sds_id];
  		sds->fwnode = fwnode_handle_get(child);

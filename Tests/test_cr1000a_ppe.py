@@ -66,6 +66,8 @@ static inline struct net_device *netdev_master_upper_dev_get_rcu(struct net_devi
     return dev->master;
 }
 static inline bool netif_is_bridge_master(const struct net_device *dev) { return dev->bridge; }
+static inline int *dev_net(const struct net_device *dev) { (void)dev; return &init_net; }
+static inline bool net_eq(const int *a, const int *b) { return a == b; }
 '''
 CASES = r'''
 static const u8 zero_mac[6];
