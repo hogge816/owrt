@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-readonly source_rev=c2c5ad6e3af7f3da4d076c700391ea2dc7c428f4
+readonly source_rev=0e31e86879683ed45f4a1896af4aac4de40f4ee6
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
@@ -23,7 +23,7 @@ fail() { printf 'CR1000A: %s\n' "$*" >&2; exit 1; }
 require_source() {
     [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
     grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
-    grep -Fxq 'LINUX_VERSION-6.18 = .60' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
+    grep -Fxq 'LINUX_VERSION-6.18 = .66' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
 }
 
 # Fetch exactly one pinned commit of a repository into $3.
@@ -161,7 +161,7 @@ EOF
             manifests=("$target"/*.manifest)
             [[ ${#images[@]} == 1 && -s "${images[0]}" ]] || fail 'expected exactly one CR1000A sysupgrade'
             [[ ${#manifests[@]} == 1 ]] || fail 'expected exactly one package manifest'
-            grep -Eq '^kernel - 6\.18\.60([~ -]|$)' "${manifests[0]}" || fail 'unexpected manifest kernel'
+            grep -Eq '^kernel - 6\.18\.66([~ -]|$)' "${manifests[0]}" || fail 'unexpected manifest kernel'
 
             # A multi-profile target manifest may omit packages specific to the board.
             # Verify the actual sysupgrade, and do not offer an untested factory image.
@@ -203,7 +203,7 @@ EOF
             [[ "$(unsquashfs -cat "$rootfs" usr/share/nss-wifi/wlan)" == 1 ]] || fail 'NSS lacks WLAN support'
 
             if [[ "$moca" == true ]]; then
-                for f in lib/modules/6.18.60/mxl371x.ko lib/modules/6.18.60/rtl9303-pcs.ko \
+                for f in lib/modules/6.18.66/mxl371x.ko lib/modules/6.18.66/rtl9303-pcs.ko \
                          lib/firmware/ccpu.elf.leucadia lib/firmware/{clink,mcast,rlapm,endet,sapm,rssi,platform}.bin; do
                     unsquashfs -cat "$rootfs" "$f" > /dev/null || fail "missing MoCA file $f"
                 done

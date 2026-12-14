@@ -31,7 +31,7 @@ jobs:
       WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
       WRT_BRANCH: owrt
       WRT_SOURCE: VIKINGYFY/immortalwrt
-      WRT_SOURCE_REV: c2c5ad6e3af7f3da4d076c700391ea2dc7c428f4
+      WRT_SOURCE_REV: 0e31e86879683ed45f4a1896af4aac4de40f4ee6
       WRT_RUNNER: ubuntu-24.04
       WRT_ARTIFACT_ONLY: true
       WRT_TEST: ${{ inputs.TEST || false }}

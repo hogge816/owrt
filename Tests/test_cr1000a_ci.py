@@ -23,7 +23,7 @@ class ConfigGateTests(unittest.TestCase):
         self.seed = SEED.read_text()
         self.moca_seed = MOCA_SEED.read_text()
         self.kconfig = self.source / '.config'
-        self.env = {**os.environ, 'WRT_HASH': 'c2c5ad6e3af7f3da4d076c700391ea2dc7c428f4'}
+        self.env = {**os.environ, 'WRT_HASH': '0e31e86879683ed45f4a1896af4aac4de40f4ee6'}
 
     def gate(self, action, *args):
         return subprocess.run(['bash', str(GATE), action, str(self.source), *args],
