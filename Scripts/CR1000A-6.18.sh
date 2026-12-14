@@ -8,6 +8,8 @@ readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
 readonly vantage_rev=c17fd6bc6369f9ba9a4d917eeaf8e1c909ddef78
 readonly vantage_packages=(luci-theme-vantage luci-app-vantage)
+readonly maofan_rev=89b5af1e742555a44489b7154c128337ea28db13
+readonly maofan_packages=(luci-theme-maofan luci-app-maofan maofan-data maofan-stun)
 
 # Optional MoCA stage: pinned upstream packages, never floating HEAD.
 readonly mxl_repo=${CR1000A_MXL_REPO:-https://github.com/tsg2k2/kmod-phy-mxl371x.git}
@@ -46,6 +48,10 @@ check_config() {
         for pkg in "${vantage_packages[@]}"; do
             grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || fail "Vantage build requires CONFIG_PACKAGE_$pkg=y"
         done
+    elif [[ "${WRT_THEME:-}" == maofan ]]; then
+        for pkg in "${maofan_packages[@]}"; do
+            grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config || fail "Maofan build requires CONFIG_PACKAGE_$pkg=y"
+        done
     fi
     if [[ "${1:-false}" == true ]]; then
         for pkg in "${moca_packages[@]}"; do
@@ -54,7 +60,7 @@ check_config() {
     fi
 }
 
-[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|vantage|moca|config|collect> <source-dir> [args]'
+[[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|vantage|maofan|moca|config|collect> <source-dir> [args]'
 action=$1
 cd -- "$2"
 case "$action" in
@@ -79,6 +85,28 @@ case "$action" in
             [[ ! -e "package/$pkg" ]] || fail "duplicate package/$pkg"
             cp -r -- "$work/vantage/$pkg" "package/$pkg"
         done
+        ;;
+    maofan)
+        require_source
+        work=$(mktemp -d)
+        trap 'rm -rf -- "$work"' EXIT
+        fetch_pinned https://github.com/huladabang/luci-theme-maofan.git "$maofan_rev" "$work/maofan"
+        for pkg in "${maofan_packages[@]}"; do
+            [[ -s "$work/maofan/packages/$pkg/Makefile" ]] || fail "pinned Maofan source lacks $pkg"
+            [[ ! -e "package/$pkg" ]] || fail "duplicate package/$pkg"
+            cp -r -- "$work/maofan/packages/$pkg" "package/$pkg"
+        done
+        cat > package/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'EOF'
+#!/bin/sh
+uci -q set luci.themes.Maofan=/luci-static/maofan
+cur="$(uci -q get luci.main.mediaurlbase)"
+if [ -z "$cur" ] || [ ! -d "/www$cur" ]; then
+	uci -q set luci.main.mediaurlbase=/luci-static/maofan
+fi
+uci commit luci
+exit 0
+EOF
+        chmod 0755 package/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan
         ;;
     moca)
         # Opt-in only (MOCA workflow input). Needs network; run after `apply`.
@@ -120,6 +148,8 @@ case "$action" in
         printf 'openwrt=%s\nbuilder=%s\nmoca=%s\n' "$WRT_HASH" "${GITHUB_SHA:-local}" "$moca" > upload/source.txt
         if [[ "${WRT_THEME:-}" == vantage ]]; then
             printf 'vantage=%s\n' "$vantage_rev" >> upload/source.txt
+        elif [[ "${WRT_THEME:-}" == maofan ]]; then
+            printf 'maofan=%s\n' "$maofan_rev" >> upload/source.txt
         fi
         if [[ "$moca" == true ]]; then
             printf 'mxl371x=%s\nluci-app-moca=%s\n' "$mxl_rev" "$luci_rev" >> upload/source.txt
@@ -145,6 +175,11 @@ case "$action" in
                 defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/30_luci-theme-vantage)
                 grep -Fq 'luci.main.mediaurlbase=/luci-static/vantage' <<< "$defaults" \
                     || fail 'missing Vantage first-boot default'
+            elif [[ "${WRT_THEME:-}" == maofan ]]; then
+                checked+=("${maofan_packages[@]}")
+                defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/30-luci-theme-maofan)
+                grep -Fq 'luci.main.mediaurlbase=/luci-static/maofan' <<< "$defaults" \
+                    || fail 'missing Maofan first-boot default'
             fi
             for pkg in "${checked[@]}"; do
                 unsquashfs -cat "$rootfs" "lib/apk/packages/$pkg.list" > /dev/null \

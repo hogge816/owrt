@@ -31,6 +31,10 @@ echo "CONFIG_LUCI_LANG_zh_Hans=y" >> ./.config
 echo "CONFIG_PACKAGE_luci-theme-$WRT_THEME=y" >> ./.config
 if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == vantage ]]; then
 	echo "CONFIG_PACKAGE_luci-app-vantage=y" >> ./.config
+elif [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == maofan ]]; then
+	echo "CONFIG_PACKAGE_luci-app-maofan=y" >> ./.config
+	echo "CONFIG_PACKAGE_maofan-data=y" >> ./.config
+	echo "CONFIG_PACKAGE_maofan-stun=y" >> ./.config
 else
 	echo "CONFIG_PACKAGE_luci-app-$WRT_THEME-config=y" >> ./.config
 fi

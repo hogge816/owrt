@@ -55,7 +55,11 @@ UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
 UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
-UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main"
+if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == maofan ]]; then
+	bash "${BASH_SOURCE[0]%/*}/CR1000A-6.18.sh" maofan . || exit 1
+else
+	UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main"
+fi
 if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == vantage ]]; then
 	bash "${BASH_SOURCE[0]%/*}/CR1000A-6.18.sh" vantage . || exit 1
 else

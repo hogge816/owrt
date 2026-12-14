@@ -107,6 +107,29 @@ class ConfigGateTests(unittest.TestCase):
         self.assertIn('vantage=c17fd6bc6369f9ba9a4d917eeaf8e1c909ddef78',
                       (self.source / 'upload/source.txt').read_text())
 
+    def test_maofan_requires_packages_and_records_pin(self):
+        self.env['WRT_THEME'] = 'maofan'
+        partial = (
+            self.seed
+            + 'CONFIG_PACKAGE_luci-theme-maofan=y\n'
+            + 'CONFIG_PACKAGE_luci-app-maofan=y\n'
+            + 'CONFIG_PACKAGE_maofan-data=y\n'
+        )
+        self.kconfig.write_text(partial)
+        result = self.gate('config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_PACKAGE_maofan-stun=y', result.stderr)
+
+        self.kconfig.write_text(partial + 'CONFIG_PACKAGE_maofan-stun=y\n')
+        result = self.gate('collect', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('maofan=89b5af1e742555a44489b7154c128337ea28db13',
+                      (self.source / 'upload/source.txt').read_text())
+
+    def test_workflow_uses_maofan_theme(self):
+        workflow = (ROOT / '.github/workflows/CR1000A-6.18.yml').read_text()
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_THEME:\s*maofan\s*$', re.M))
+
     def test_moca_includes_external_mdio_patch(self):
         patch = ROOT / 'Patches/CR1000A-6.18/experimental/moca-rtl9303-external-mdio.patch'
         self.assertTrue(patch.is_file())
