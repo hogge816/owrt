@@ -1,0 +1,4 @@
+CONFIG_PACKAGE_kmod-phy-mxl371x=y
+CONFIG_PACKAGE_mxl-firmware=y
+CONFIG_PACKAGE_mxl-firmware-verizon-cr1000a=y
+CONFIG_PACKAGE_luci-app-moca=y

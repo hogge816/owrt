@@ -222,8 +222,8 @@ flowchart LR
 #### Phase 3：进阶性能优化（打通 `Wi-Fi ↔ 10G/2.5G LAN` 最后一公里）
 7. **扩展 `nss-wifi-drv` 支持级联 RTL9303 802.1ad 端口的桥接卸载（可选深度开发）**：
    - **原理**：`nss_bridge.c` 与 `nss_flow.c` 目前已经原生支持“单层 VLAN 端口的桥接卸载”（见 `openwrt-ppe-nss` 提交 `9d85a38`：`nss-wifi-drv: offload bridged connections over a VLAN port`，NSS 规则每侧支持携带 1 个 `{vtpid, vid}` 标签）。
-   - **实现思路**：在 `nss_br_real()` / `nss_flow_take_dir()` 中，识别 `DSA_TAG_PROTO_RTL9303_8021AD` 的子端口（`lan1/lan2/lan3/moca`），将其映射为底层直连口 `swport5`（`core->iface[5]`）并填入对应的 `vtpid = ETH_P_8021AD (0x88a8)` + `vid = 0xe00|port`（入向） / `0xf00|port`（出向）！
-   - **预期收益**：一旦打通，**Wi-Fi (5G/6G) ↔ 10G/2.5G 内网 LAN/NAS** 也能像 Wi-Fi ↔ WAN 一样全链路走 NSS 硬件桥接卸载，将 6 GHz/5 GHz 到内网的上行速度从 ~1.2 Gbps 提升至 **1.75–1.85 Gbps（2×2 满速）/ 3+ Gbps（多客户端并发）**，且主 CPU 占用降至个位数！
+   - **局限**：RTL9303 硬件具备三层交换能力，但 Wi-Fi 与 NAS 同挂 `br-lan` 时走的是二层桥接。当前 NSS 无法识别级联子端口，且 `nss_flow_encap_get()` 只给每侧编码一个 VLAN 标签；仅把子端口映射到 `swport5` 不够。RTL9303 朝 SoC 发送的 S-VID 是 `0xe00 | (switch_index << 5) | port`，SoC 朝 RTL9303 发送的 S-VID 是 `0xf00 | (switch_index << 5) | port`。本地复现 switch 1 / port 24 分别为 `0xe38`、`0xf38`。
+   - **验证顺序**：先用同一无线客户端验收 Wi-Fi↔WAN 和 Wi-Fi↔LAN，再确认 NSS 固件能否表达非对称标签；若不能，评估是否可在 PPE 级联边界做硬件标签转换并保留端口隔离与软件回退。未验证前不启用实验性卸载。实际吞吐取决于无线协商和 CPU，不承诺固定速率；见 `docs/cr1000a-6.18-local-validation.md`。
 
 ---
 

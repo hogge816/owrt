@@ -43,9 +43,8 @@ UPDATE_PACKAGE() {
 
 # 调用示例
 # UPDATE_PACKAGE "OpenAppFilter" "destan19/OpenAppFilter" "master" "" "custom_name1 custom_name2"
-
-UPDATE_PACKAGE "open-app-filter" "destan19/OpenAppFilter" "master" "" "luci-app-appfilter oaf" 
-#这样会把原有的open-app-filter，luci-app-appfilter，oaf相关组件删除，不会出现coremark错误。
+UPDATE_PACKAGE "open-app-filter" "destan19/OpenAppFilter" "master" "" "luci-app-appfilter oaf luci-app-oaf"
+# 这样会把原有的open-app-filter，luci-app-appfilter，oaf相关组件删除，不会出现coremark错误。
 
 # UPDATE_PACKAGE "包名" "项目地址" "项目分支" "pkg，可选，从大杂烩中单独提取包名插件"
 UPDATE_PACKAGE "argon" "sbwml/luci-theme-argon" "openwrt-25.12"
@@ -56,7 +55,16 @@ UPDATE_PACKAGE "footstrap" "VizzleTF/luci-theme-footstrap" "main"
 UPDATE_PACKAGE "kucat" "sirpdboy/luci-theme-kucat" "master"
 UPDATE_PACKAGE "kucat-config" "sirpdboy/luci-app-kucat-config" "master"
 UPDATE_PACKAGE "shadcn" "eamonxg/luci-theme-shadcn" "main"
-UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main"
+if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == maofan ]]; then
+	bash "${BASH_SOURCE[0]%/*}/CR1000A-6.18.sh" maofan . || exit 1
+else
+	UPDATE_PACKAGE "maofan" "huladabang/luci-theme-maofan" "main"
+fi
+if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == vantage ]]; then
+	bash "${BASH_SOURCE[0]%/*}/CR1000A-6.18.sh" vantage . || exit 1
+else
+	UPDATE_PACKAGE "vantage" "anothaDev/luci-theme-vantage" "main"
+fi
 
 UPDATE_PACKAGE "momo" "nikkinikki-org/OpenWrt-momo" "main"
 UPDATE_PACKAGE "nikki" "nikkinikki-org/OpenWrt-nikki" "main"
