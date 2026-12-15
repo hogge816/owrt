@@ -121,9 +121,8 @@ jobs:
             🤖 Hi @${{ github.actor }}, I've received your request, and I'm working on it now! You can track my progress [in the logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for more details.
           REPOSITORY: '${{ github.repository }}'
         run: |-
-          gh issue comment "${ISSUE_NUMBER}" \
-            --body "${MESSAGE}" \
-            --repo "${REPOSITORY}"
+          gh api "repos/${REPOSITORY}/issues/${ISSUE_NUMBER}/comments" \
+            -f body="${MESSAGE}"
 
   review:
     needs: 'dispatch'
@@ -216,6 +215,5 @@ jobs:
             🤖 I'm sorry @${{ github.actor }}, but I was unable to process your request. Please [see the logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for more details.
           REPOSITORY: '${{ github.repository }}'
         run: |-
-          gh issue comment "${ISSUE_NUMBER}" \
-            --body "${MESSAGE}" \
-            --repo "${REPOSITORY}"
+          gh api "repos/${REPOSITORY}/issues/${ISSUE_NUMBER}/comments" \
+            -f body="${MESSAGE}"
