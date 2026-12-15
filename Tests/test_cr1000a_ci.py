@@ -141,8 +141,62 @@ class ConfigGateTests(unittest.TestCase):
                       (self.source / 'upload/source.txt').read_text())
 
     def test_workflow_uses_maofan_theme(self):
-        workflow = (ROOT / '.github/workflows/CR1000A-6.18.yml').read_text()
-        self.assertRegex(workflow, re.compile(r'^\s*WRT_THEME:\s*maofan\s*$', re.M))
+        for name in (
+            'CR1000A-6.18.yml',
+            'QCA-ALL.yml',
+            'QCB-ALL.yml',
+            'MTK-ALL.yml',
+            'OWRT-ALL.yml',
+            'WRT-TEST.yml',
+        ):
+            workflow = (ROOT / '.github/workflows' / name).read_text()
+            self.assertRegex(workflow, re.compile(r'^\s*WRT_THEME:\s*maofan\s*$', re.M), name)
+
+    def test_settings_sh_enables_maofan_for_all_configs(self):
+        for rel in (
+            'feeds/luci/collections/luci/Makefile',
+            'feeds/luci/modules/luci-mod-system/flash.js',
+            'feeds/luci/modules/luci-mod-status/10_system.js',
+            'package/base-files/files/bin/config_generate',
+            'package/luci-theme-maofan/packages/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan',
+        ):
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('placeholder\n')
+        env = {
+            **self.env,
+            'WRT_CONFIG': 'IPQ807X-WIFI-YES',
+            'WRT_THEME': 'maofan',
+            'WRT_IP': '192.168.10.1',
+            'WRT_NAME': 'OWRT',
+            'WRT_MARK': 'hogge816',
+            'WRT_DATE': '26.12.15',
+            'WRT_TARGET': 'qualcommax',
+            'WRT_WIFI': 'WIFI-YES',
+            'GITHUB_WORKSPACE': '/nonexistent',
+        }
+        result = subprocess.run(
+            ['bash', str(ROOT / 'Scripts/Settings.sh')],
+            cwd=self.source,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cfg = self.kconfig.read_text()
+        for pkg in (
+            'luci-theme-maofan',
+            'luci-app-maofan',
+            'maofan-data',
+            'maofan-stun',
+        ):
+            self.assertIn(f'CONFIG_PACKAGE_{pkg}=y\n', cfg)
+        self.assertNotIn('luci-app-maofan-config', cfg)
+        defaults = self.source / 'package/luci-theme-maofan/packages/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan'
+        defaults_text = defaults.read_text()
+        self.assertTrue(defaults_text.startswith('#!/bin/sh\n'))
+        self.assertIn('luci.main.mediaurlbase=/luci-static/maofan', defaults_text)
+        self.assertTrue(os.access(defaults, os.X_OK))
 
     def test_moca_includes_external_mdio_patch(self):
         patch = ROOT / 'Patches/CR1000A-6.18/experimental/moca-rtl9303-external-mdio.patch'

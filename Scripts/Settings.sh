@@ -29,12 +29,26 @@ sed -i "s/hostname='.*'/hostname='$WRT_NAME'/g" $CFG_FILE
 echo "CONFIG_PACKAGE_luci=y" >> ./.config
 echo "CONFIG_LUCI_LANG_zh_Hans=y" >> ./.config
 echo "CONFIG_PACKAGE_luci-theme-$WRT_THEME=y" >> ./.config
-if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == vantage ]]; then
+if [[ "$WRT_THEME" == vantage ]]; then
 	echo "CONFIG_PACKAGE_luci-app-vantage=y" >> ./.config
-elif [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_THEME" == maofan ]]; then
+elif [[ "$WRT_THEME" == maofan ]]; then
 	echo "CONFIG_PACKAGE_luci-app-maofan=y" >> ./.config
 	echo "CONFIG_PACKAGE_maofan-data=y" >> ./.config
 	echo "CONFIG_PACKAGE_maofan-stun=y" >> ./.config
+	MAOFAN_DEFAULTS="./package/luci-theme-maofan/packages/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan"
+	if [ -f "$MAOFAN_DEFAULTS" ]; then
+		cat > "$MAOFAN_DEFAULTS" <<'EOF'
+#!/bin/sh
+uci -q set luci.themes.Maofan=/luci-static/maofan
+cur="$(uci -q get luci.main.mediaurlbase)"
+if [ -z "$cur" ] || [ "$cur" = "/luci-static/bootstrap" ] || [ ! -d "/www$cur" ]; then
+	uci -q set luci.main.mediaurlbase=/luci-static/maofan
+fi
+uci commit luci
+exit 0
+EOF
+		chmod 0755 "$MAOFAN_DEFAULTS"
+	fi
 else
 	echo "CONFIG_PACKAGE_luci-app-$WRT_THEME-config=y" >> ./.config
 fi
