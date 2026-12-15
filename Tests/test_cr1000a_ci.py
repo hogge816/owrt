@@ -85,9 +85,23 @@ class ConfigGateTests(unittest.TestCase):
         self.assertIn('mxl371x=cea457325c9d0f0b3057092e32e6a084e67fec73', source_txt)
         self.assertIn('luci-app-moca=3e58e6f0ac7682ad7d0df5526ac52ac0ebe5bc70', source_txt)
 
-    def test_branch_push_builds_the_moca_variant(self):
+    def test_manual_release_workflow_defaults_to_moca(self):
         workflow = (ROOT / '.github/workflows/CR1000A-6.18.yml').read_text()
-        self.assertRegex(workflow, re.compile(r"^\s*WRT_MOCA: \$\{\{ github\.event_name == 'push' \|\| inputs\.MOCA \}\}$", re.M))
+        self.assertNotRegex(workflow, re.compile(r'^\s*push:\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*workflow_dispatch:\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*permissions:\s*write-all\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*MOCA:\s*\n(?:\s+.*\n)*?\s+default:\s*true\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_ARTIFACT_ONLY:\s*\$\{\{\s*inputs\.TEST\s*\|\|\s*false\s*\}\}\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_MOCA:\s*\$\{\{\s*inputs\.MOCA\s*\}\}\s*$', re.M))
+
+    def test_wrt_core_pins_ubuntu24_and_collects_before_release(self):
+        core = (ROOT / '.github/workflows/WRT-CORE.yml').read_text()
+        self.assertRegex(core, re.compile(r'^\s*WRT_RUNNER:\s*\n\s*required:\s*false\s*\n\s*default:\s*ubuntu-24\.04\s*$', re.M))
+        collect_pos = core.find('- name: Verify and collect CR1000A output')
+        release_pos = core.find('- name: Release Firmware')
+        self.assertNotEqual(collect_pos, -1)
+        self.assertNotEqual(release_pos, -1)
+        self.assertLess(collect_pos, release_pos)
 
     def test_moca_packages_only_in_opt_in_seed(self):
         overlap = set(self.seed.splitlines()) & set(self.moca_seed.splitlines())

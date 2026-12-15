@@ -42,7 +42,7 @@ on:
         type: string
       WRT_RUNNER:
         required: false
-        default: ubuntu-latest
+        default: ubuntu-24.04
         type: string
       WRT_ARTIFACT_ONLY:
         required: false
@@ -165,7 +165,7 @@ jobs:
           # GitHub Action 移除国内下载源
           PROJECT_MIRRORS_FILE="./scripts/projectsmirrors.json"
           if [ -f "$PROJECT_MIRRORS_FILE" ]; then
-            if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+            if jq -e . "$PROJECT_MIRRORS_FILE" >/dev/null 2>&1; then
               jq 'with_entries(.value |= map(select(test("\\.cn/|tencent|aliyun") | not)))' \
                 "$PROJECT_MIRRORS_FILE" > "$PROJECT_MIRRORS_FILE.filtered"
               mv "$PROJECT_MIRRORS_FILE.filtered" "$PROJECT_MIRRORS_FILE"
@@ -251,7 +251,7 @@ jobs:
         run: |
           cd ./wrt/
 
-          make download -j$(nproc)
+          make download -j$(nproc) || make download -j1 V=s
 
       - name: Compile Firmware
         if: ${{ !inputs.WRT_TEST }}
@@ -283,7 +283,7 @@ jobs:
           echo "======================="
 
       - name: Package Firmware
-        if: ${{ !inputs.WRT_ARTIFACT_ONLY }}
+        if: ${{ !inputs.WRT_ARTIFACT_ONLY && inputs.WRT_CONFIG != 'CR1000A-6.18-WIFI-YES' }}
         run: |
           cd ./wrt/ && mkdir ./upload/
 
@@ -307,12 +307,22 @@ jobs:
             make clean -j$(nproc)
           fi
 
+      - name: Verify and collect CR1000A output
+        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST" "$WRT_MOCA"
+          if [[ "$WRT_TEST" != 'true' ]]; then
+            cd ./wrt/
+            echo "WRT_KVER=$(find ./upload/ -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >> "$GITHUB_ENV"
+            echo "WRT_LIST=$(find ./upload/ -type f -name '*.manifest' -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >> "$GITHUB_ENV"
+          fi
+
       - name: Release Firmware
         if: ${{ !inputs.WRT_ARTIFACT_ONLY }}
         uses: softprops/action-gh-release@master
         with:
           tag_name: ${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{env.WRT_BRANCH}}-${{env.WRT_DATE}}
-          files: ./wrt/upload/*.*
+          files: ./wrt/upload/*
           body: |
             这是个平台固件包，内含多个设备！
             请注意选择你需要的设备固件！
@@ -336,11 +346,6 @@ jobs:
             内核版本：${{env.WRT_KVER}}
             插件列表：${{env.WRT_LIST}}
 
-      - name: Verify and collect CR1000A test output
-        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES' && inputs.WRT_ARTIFACT_ONLY}}
-        run: |
-          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST" "$WRT_MOCA"
-
       - name: Upload test artifact (no Release)
         if: ${{inputs.WRT_ARTIFACT_ONLY}}
         uses: actions/upload-artifact@v4
@@ -354,7 +359,7 @@ jobs:
     name: Roll cache generations
     needs: core
     if: ${{ !inputs.WRT_TEST && !inputs.WRT_ARTIFACT_ONLY && needs.core.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     concurrency:
       group: wrt-cache-rollover-${{github.ref}}-${{needs.core.outputs.cache_prefix}}
       cancel-in-progress: false

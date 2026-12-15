@@ -1,2 +1,5 @@
 .gemini/
 gha-creds-*.json
+output/
+__pycache__/
+*.pyc

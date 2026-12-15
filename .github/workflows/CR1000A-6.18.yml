@@ -1,8 +1,6 @@
 name: CR1000A-6.18
 
 on:
-  push:
-    branches: [cr1000a-6.18]
   workflow_dispatch:
     inputs:
       TEST:
@@ -10,12 +8,11 @@ on:
         type: boolean
         default: false
       MOCA:
-        description: Include MoCA 2.5 for manual builds (branch pushes always include it).
+        description: Include MoCA 2.5 driver, firmware, and DTB.
         type: boolean
-        default: false
+        default: true
 
-permissions:
-  contents: read
+permissions: write-all
 
 jobs:
   cr1000a:
@@ -33,6 +30,6 @@ jobs:
       WRT_SOURCE: VIKINGYFY/immortalwrt
       WRT_SOURCE_REV: 0e31e86879683ed45f4a1896af4aac4de40f4ee6
       WRT_RUNNER: ubuntu-24.04
-      WRT_ARTIFACT_ONLY: true
+      WRT_ARTIFACT_ONLY: ${{ inputs.TEST || false }}
       WRT_TEST: ${{ inputs.TEST || false }}
-      WRT_MOCA: ${{ github.event_name == 'push' || inputs.MOCA }}
+      WRT_MOCA: ${{ inputs.MOCA }}
