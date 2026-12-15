@@ -17,6 +17,7 @@ NSS_CORE = Path('package/qca-nss/nss-wifi-drv/src/nss_core.c')
 UCI_DEFAULTS = Path('target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults')
 BOARD_DTS = Path('target/linux/qualcommax/dts/ipq8072-cr1000a.dts')
 WIFI_UC = Path('package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc')
+MAC80211_UCODE = Path('package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh')
 
 STUB_IPQ8074_DTSI = r'''
 / {
@@ -264,6 +265,34 @@ def check_wifi_patch(openwrt: Path):
     print('ok: mac80211.uc CR1000A 5 GHz non-DFS channel 149 / HE80')
 
 
+def check_wifi_reg_txpower(openwrt: Path):
+    text = (openwrt / MAC80211_UCODE).read_text()
+    assert 'if (country && has_ifaces && !config.disabled)' in text, (
+        'missing disabled/interface-less regdom guard in mac80211.sh'
+    )
+    setup_phy_m = re.search(r'function setup_phy\(.*?\n\}', text, re.S)
+    assert setup_phy_m, 'setup_phy not found'
+    assert 'set txpower' not in setup_phy_m.group(), 'setup_phy must not set txpower before VIF creation'
+
+    apply_m = re.search(r'function apply_txpower\(.*?\n\}', text, re.S)
+    assert apply_m, 'apply_txpower not found'
+    apply_body = apply_m.group()
+    assert "set_txpower('phy', data.phy, config.txpower);" in apply_body, 'missing phy txpower apply'
+    assert "set_txpower('dev', v.config.ifname, pwr);" in apply_body, 'missing per-VIF txpower apply'
+
+    setup_m = re.search(r'function setup\(\) \{.*?\n\}', text, re.S)
+    assert setup_m, 'setup() not found'
+    setup_body = setup_m.group()
+    pos_hostapd = setup_body.index('hostapd.setup(data, ap)')
+    pos_supp = setup_body.index('supplicant.start(data)')
+    pos_txp = setup_body.index('apply_txpower(data);')
+    pos_up = setup_body.index('netifd.set_up();')
+    assert pos_hostapd < pos_txp and pos_supp < pos_txp < pos_up, (
+        'apply_txpower must run after hostapd/supplicant start and before netifd.set_up()'
+    )
+    print('ok: ucode mac80211.sh guards disabled-radio regdom and applies txpower after AP setup')
+
+
 def check_nss_common(openwrt: Path):
     text = (openwrt / NSS_CORE).read_text()
     assert '"qcom,nss-common"' in text, 'missing qcom,nss-common match'
@@ -446,6 +475,7 @@ def compile_and_check_dts(openwrt: Path):
 def main(arg):
     openwrt = Path(arg)
     check_wifi_patch(openwrt)
+    check_wifi_reg_txpower(openwrt)
     check_nss_common(openwrt)
     check_uci_defaults(openwrt)
     compile_and_check_dts(openwrt)

@@ -68,7 +68,7 @@ case "$action" in
         require_source
         for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults \
                  003-cr1000a-dts-boot-cleanups 004-nss-common-sync-state \
-                 005-cr1000a-boot-defaults; do
+                 005-cr1000a-boot-defaults 006-wifi-ucode-reg-txpower; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
@@ -189,6 +189,11 @@ EOF
             grep -Fq '== "verizon,cr1000a"' <<< "$wireless" || fail 'missing CR1000A wireless defaults'
             grep -Fq 'cr1000a && band_name' <<< "$wireless" || fail 'missing 6 GHz default disable'
             grep -Fq "channel = '149'" <<< "$wireless" || fail 'missing 5 GHz non-DFS channel default'
+            mac80211_ucode=$(unsquashfs -cat "$rootfs" lib/netifd/wireless/mac80211.sh)
+            grep -Fq 'if (country && has_ifaces && !config.disabled)' <<< "$mac80211_ucode" \
+                || fail 'missing disabled-radio regdom guard in mac80211.sh'
+            grep -Fq 'apply_txpower(data);' <<< "$mac80211_ucode" \
+                || fail 'missing post-hostapd txpower apply in mac80211.sh'
             boot_defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/12-cr1000a-defaults)
             grep -Fq "anon_mount='0'" <<< "$boot_defaults" || fail 'missing CR1000A anon_mount disable'
             grep -Fq 'cn.ntp.org.cn' <<< "$boot_defaults" || fail 'missing cn.ntp.org.cn rebind whitelist'

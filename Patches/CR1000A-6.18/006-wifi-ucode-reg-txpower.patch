@@ -1,0 +1,79 @@
+diff --git a/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh b/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
+index 2c52e01..04cc944 100755
+--- a/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
++++ b/package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
+@@ -87,18 +87,12 @@ function setup_phy(phy, config, data) {
+ 		rxantenna: config.rxantenna
+ 	});
+ 
+-	if (config.txpower != null)
+-		config.txpower = 'fixed ' + config.txpower + '00';
+-	else
+-		config.txpower = 'auto';
+-
+ 	log(`Configuring '${phy}' distance: ${config.distance}`);
+ 	if (antenna_changed) {
+ 		log(`Setting antenna for '${phy}' txantenna: ${config.txantenna}, rxantenna: ${config.rxantenna}`);
+ 		system(`iw phy ${phy} set antenna ${config.txantenna} ${config.rxantenna} >/dev/null 2>&1`);
+ 	}
+ 	system(`iw phy ${phy} set distance ${config.distance} >/dev/null 2>&1`);
+-	system(`iw phy ${phy} set txpower ${config.txpower} >/dev/null 2>&1`);
+ 
+ 	if (config.frag)
+ 		system(`iw phy ${phy} set frag ${config.frag}`);
+@@ -106,6 +100,28 @@ function setup_phy(phy, config, data) {
+ 		system(`iw phy ${phy} set rts ${config.rts}`);
+ }
+ 
++function set_txpower(kind, target, val) {
++	if (val != null)
++		system([ 'iw', kind, target, 'set', 'txpower', 'fixed', `${int(val)}00` ]);
++	else
++		system([ 'iw', kind, target, 'set', 'txpower', 'auto' ]);
++}
++
++function apply_txpower(data) {
++	let config = data.config;
++	if (!data.phy_suffix)
++		set_txpower('phy', data.phy, config.txpower);
++
++	for (let k, v in data.interfaces) {
++		if (!v.config.ifname)
++			continue;
++		let pwr = v.config.vif_txpower ?? config.txpower;
++		set_txpower('dev', v.config.ifname, pwr);
++		if (v.config.owe_transition_ifname)
++			set_txpower('dev', v.config.owe_transition_ifname, pwr);
++	}
++}
++
+ function iw_htmode(config) {
+ 	let suffix = substr(config.htmode, 3);
+ 	if (suffix == "40+" || suffix == "40-")
+@@ -206,6 +222,7 @@ function setup() {
+ 	}
+ 	validate('device', config);
+ 	let modes = map(values(data.interfaces || {}), v => v.config.mode);
++	let has_ifaces = length(modes) > 0;
+ 	let has_ap = 'ap' in modes;
+ 	let ap_only = has_ap && !length(filter(modes, mode => mode != 'ap'));
+ 	let plan_ap = ap_only && config.band in [ '2g', '5g', '6g' ] &&
+@@ -216,7 +233,7 @@ function setup() {
+ 		netifd.setup_failed('REGULATORY_COUNTRY_REQUIRED', true);
+ 		return 1;
+ 	}
+-	if (country) {
++	if (country && has_ifaces && !config.disabled) {
+ 		let already_set = effective == country && wiphy_country() == country;
+ 		if (!match(country, /^([A-Z]{2}|00)$/) ||
+ 		    (!already_set && system([ 'iw', 'reg', 'set', country ]))) {
+@@ -378,6 +395,9 @@ function setup() {
+ 	if (length(supplicant_data) > 0)
+ 		supplicant.start(data);
+ 
++	if (has_ifaces && !config.disabled)
++		apply_txpower(data);
++
+ 	netifd.set_up();
+ 
+ 	return 0

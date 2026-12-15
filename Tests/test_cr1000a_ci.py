@@ -157,6 +157,7 @@ class ConfigGateTests(unittest.TestCase):
             '003-cr1000a-dts-boot-cleanups',
             '004-nss-common-sync-state',
             '005-cr1000a-boot-defaults',
+            '006-wifi-ucode-reg-txpower',
         ):
             patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
             self.assertTrue(patch.is_file(), f'missing {patch}')
