@@ -36,13 +36,20 @@ index d1de14d..07c5930 100644
  	if (raw < 0)
  		return -EOPNOTSUPP;
  
-@@ -3156,6 +3162,10 @@ static int rtpcs_930x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
+@@ -3156,6 +3162,17 @@ static int rtpcs_930x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
  			       sds->usxgmii_submode == RTPCS_SDS_USXGMII_SM_10GSXGMII;
  	int attempt, ret;
  
-+	/* The fixed MXL3711 partner does not assert RX signal detect. */
-+	if (sds->hisgmii && hw_mode == RTPCS_SDS_MODE_2500BASEX)
-+		return rtpcs_sds_write_mask(sds, PAGE_SDS, 0x02, BIT(8), BIT(8));
++	/* The fixed MXL3711 partner does not assert RX signal detect, and the
++	 * OEM selects the fiber media type on this lane (WDIG 0x1f/0x0b bit 1)
++	 * to avoid RX frame loss on 6.18.
++	 */
++	if (sds->hisgmii && hw_mode == RTPCS_SDS_MODE_2500BASEX) {
++		ret = rtpcs_sds_write_mask(sds, PAGE_SDS, 0x02, BIT(8), BIT(8));
++		if (ret)
++			return ret;
++		return rtpcs_sds_write_mask(sds, PAGE_WDIG, 0x0b, BIT(1), BIT(1));
++	}
 +
  	if (hw_mode == RTPCS_SDS_MODE_QSGMII)
  		return 0;

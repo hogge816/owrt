@@ -72,6 +72,17 @@ def check(dtb):
         assert prop(node, 'vdd-supply') == prop(reg_0p9, 'phandle')
         assert prop(node, 'vdda-pll-supply') == prop(reg_1p8, 'phandle')
         assert prop(node, 'vdda-phy-dpdm-supply') == prop(reg_3p1, 'phandle')
+    pcie0 = find('/pcie@20000000')
+    qcn9074 = find('/pcie@20000000/pcie@0/wifi@0,0')
+    fan5646_vreg = find('/fan5646-vreg')
+    edma = find('/edma@3ab00000')
+    assert prop(pcie0, 'perst-gpios').split()[1:] == ['61', '1']
+    assert prop(pcie0, 'num-lanes') == '1'
+    pcie0_wifi_props = subprocess.check_output(['fdtget', '-p', dtb, qcn9074], text=True).splitlines()
+    assert 'qcom,ath11k-fw-memory-mode' not in pcie0_wifi_props
+    assert prop(fan5646_vreg, 'gpio').split()[1:] == ['58', '0']
+    edma_props = subprocess.check_output(['fdtget', '-p', dtb, edma], text=True).splitlines()
+    assert 'qcom,disable-tso' not in edma_props
     print('ok: MoCA phandles/NVMEM MAC, GPIO56/reset timing, lane-7-only HSGMII, DTS cleanups')
 
 

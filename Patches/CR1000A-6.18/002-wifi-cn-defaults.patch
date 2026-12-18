@@ -15,7 +15,7 @@ index f39d218..be5864c 100644
  
  			let id = match(phy_name, /^phy[0-9]/) ? { path: phy.path } : { phy: phy_name };
 -			let configured_country = provision_country || wlan.defaults?.country;
-+			let configured_country = cr1000a ? 'CN' : (provision_country || wlan.defaults?.country);
++			let configured_country = cr1000a ? 'US' : (provision_country || wlan.defaults?.country);
  			let country = uc(configured_country || 'US');
  			let ssids = wlan.defaults?.ssids;
  			let defaults = ssids?.[lower_band]?.ssid ? ssids[lower_band] : ssids?.all;
@@ -24,8 +24,8 @@ index f39d218..be5864c 100644
  				}
  			}
 +			if (cr1000a && band_name == '5G') {
-+				channel = '149';
-+				htmode = 'HE80';
++				channel = '36';
++				htmode = 'HE160';
 +				auto_htmode = null;
 +				channels = null;
 +			}

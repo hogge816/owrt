@@ -2,7 +2,7 @@ diff --git a/target/linux/qualcommax/dts/ipq8072-cr1000a.dts b/target/linux/qual
 index 6138fe6..a9f3f25 100644
 --- a/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
 +++ b/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
-@@ -42,6 +42,63 @@
+@@ -42,14 +42,75 @@
  			linux,code = <KEY_WPS_BUTTON>;
  		};
  	};
@@ -66,6 +66,18 @@ index 6138fe6..a9f3f25 100644
  };
  
  &soc {
+ 	fan5646_vreg: fan5646-vreg {
+ 		compatible = "regulator-fixed";
+ 		regulator-name = "fan5646_vreg";
+ 		regulator-min-microvolt = <3300000>;
+ 		regulator-max-microvolt = <3300000>;
++		gpio = <&tlmm 58 0>;
++		enable-active-high;
++		regulator-boot-on;
++		regulator-always-on;
+ 	};
+ 
+ 	fan5646 {
 @@ -165,6 +222,7 @@
  				lan1_phy: ethernet-phy@0 {
  					compatible = "ethernet-phy-ieee802.3-c45";
@@ -82,7 +94,31 @@ index 6138fe6..a9f3f25 100644
  		// reset-gpios = <&tlmm 63 GPIO_ACTIVE_LOW>;
  
  		leds {
-@@ -432,3 +491,33 @@
+@@ -379,21 +442,20 @@
+ &pcie0 {
+ 	status = "okay";
+-	perst-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
++	num-lanes = <1>;
++	perst-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
+ 
+ 	pcie@0 {
+ 		wifi@0,0 {
+ 			status = "okay";
+ 			compatible = "pci17cb,1104";
+-			qcom,ath11k-fw-memory-mode = <1>;
+ 			qcom,ath11k-calibration-variant = "Verizon-CR1000A";
+ 			reg = <0x00010000 0 0 0 0>;
+ 		};
+ 	};
+ };
+ 
+ &edma {
+ 	status = "okay";
+-	qcom,disable-tso;
+ };
+ 
+ &pcie1 {
+@@ -432,3 +494,41 @@
  		};
  	};
  };
@@ -92,6 +128,14 @@ index 6138fe6..a9f3f25 100644
 +};
 +
 +&cryptobam {
++	status = "disabled";
++};
++
++&pcie_qmp1 {
++	status = "disabled";
++};
++
++&qpic_bam {
 +	status = "disabled";
 +};
 +

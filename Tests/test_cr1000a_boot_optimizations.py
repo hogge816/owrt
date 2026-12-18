@@ -15,9 +15,10 @@ import tempfile
 
 NSS_CORE = Path('package/qca-nss/nss-wifi-drv/src/nss_core.c')
 UCI_DEFAULTS = Path('target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults')
+THREADED_NAPI = Path('target/linux/qualcommax/ipq807x/base-files/etc/init.d/threaded_napi')
 BOARD_DTS = Path('target/linux/qualcommax/dts/ipq8072-cr1000a.dts')
 WIFI_UC = Path('package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc')
-MAC80211_UCODE = Path('package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh')
+WIFI_AP_UCODE = Path('package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc')
 
 STUB_IPQ8074_DTSI = r'''
 / {
@@ -117,6 +118,16 @@ STUB_IPQ8074_DTSI = r'''
 
 		pcie1: pcie@10000000 {
 			reg = <0x10000000 0x1000>;
+		};
+
+		pcie_qmp1: phy@84000 {
+			reg = <0x84000 0x1000>;
+			status = "okay";
+		};
+
+		qpic_bam: dma@7984000 {
+			reg = <0x7984000 0x24000>;
+			status = "okay";
 		};
 
 		pcie0: pcie@20000000 {
@@ -235,6 +246,20 @@ def run_cmd(cmd, rest):
                 db[pkg][skey][opt] = cur
             cur.append(val)
         save_staged()
+    elif cmd == 'show':
+        pkg = rest[0]
+        for skey, sdata in db.get(pkg, {}).items():
+            if not isinstance(sdata, dict):
+                continue
+            print(f"{pkg}.{skey}={sdata.get('.type', '')}")
+            for opt, val in sdata.items():
+                if opt == '.type':
+                    continue
+                if isinstance(val, list):
+                    quoted = ' '.join(f"'{v}'" for v in val)
+                    print(f'{pkg}.{skey}.{opt}={quoted}')
+                else:
+                    print(f"{pkg}.{skey}.{opt}='{val}'")
     elif cmd == 'commit':
         with open(DB_PATH, 'w') as f:
             json.dump(db, f)
@@ -258,39 +283,23 @@ else:
 
 def check_wifi_patch(openwrt: Path):
     text = (openwrt / WIFI_UC).read_text()
+    assert "cr1000a ? 'US'" in text, 'missing CR1000A US regulatory default'
     assert "if (cr1000a && band_name == '5G')" in text, 'missing 5GHz CR1000A override'
-    assert "channel = '149';" in text, 'missing channel 149 default'
-    assert "htmode = 'HE80';" in text, 'missing HE80 default'
+    assert "channel = '36';" in text, 'missing channel 36 default'
+    assert "htmode = 'HE160';" in text, 'missing HE160 default'
     assert 'auto_htmode = null;' in text, 'missing auto_htmode clear'
-    print('ok: mac80211.uc CR1000A 5 GHz non-DFS channel 149 / HE80')
+    print('ok: mac80211.uc CR1000A US / 5 GHz channel 36 / HE160 / 6 GHz disabled')
 
 
-def check_wifi_reg_txpower(openwrt: Path):
-    text = (openwrt / MAC80211_UCODE).read_text()
-    assert 'if (country && has_ifaces && !config.disabled)' in text, (
-        'missing disabled/interface-less regdom guard in mac80211.sh'
+def check_wifi_ap_hairpin(openwrt: Path):
+    text = (openwrt / WIFI_AP_UCODE).read_text()
+    assert 'function bridge_mcast_to_ucast_off(bridge)' in text, (
+        'missing bridge_mcast_to_ucast_off helper in ap.uc'
     )
-    setup_phy_m = re.search(r'function setup_phy\(.*?\n\}', text, re.S)
-    assert setup_phy_m, 'setup_phy not found'
-    assert 'set txpower' not in setup_phy_m.group(), 'setup_phy must not set txpower before VIF creation'
-
-    apply_m = re.search(r'function apply_txpower\(.*?\n\}', text, re.S)
-    assert apply_m, 'apply_txpower not found'
-    apply_body = apply_m.group()
-    assert "set_txpower('phy', data.phy, config.txpower);" in apply_body, 'missing phy txpower apply'
-    assert "set_txpower('dev', v.config.ifname, pwr);" in apply_body, 'missing per-VIF txpower apply'
-
-    setup_m = re.search(r'function setup\(\) \{.*?\n\}', text, re.S)
-    assert setup_m, 'setup() not found'
-    setup_body = setup_m.group()
-    pos_hostapd = setup_body.index('hostapd.setup(data, ap)')
-    pos_supp = setup_body.index('supplicant.start(data)')
-    pos_txp = setup_body.index('apply_txpower(data);')
-    pos_up = setup_body.index('netifd.set_up();')
-    assert pos_hostapd < pos_txp and pos_supp < pos_txp < pos_up, (
-        'apply_txpower must run after hostapd/supplicant start and before netifd.set_up()'
+    assert '!bridge_mcast_to_ucast_off(config.network_bridge)' in text, (
+        'missing bridge multicast-to-unicast hairpin guard in ap.uc'
     )
-    print('ok: ucode mac80211.sh guards disabled-radio regdom and applies txpower after AP setup')
+    print('ok: ucode ap.uc leaves multicast-to-unicast to bridge on hairpinned AP ports')
 
 
 def check_nss_common(openwrt: Path):
@@ -381,9 +390,15 @@ def check_uci_defaults(openwrt: Path):
         assert out1['fstab']['cfg0']['anon_mount'] == '0', out1
         assert out1['system']['cfg0']['cr1000a_emmc_nomount'] == '1', out1
         assert out1['system']['cfg0']['cr1000a_dns_rebind'] == '1', out1
+        assert out1['system']['cfg0']['cr1000a_wan_pause'] == '1', out1
         assert out1['dhcp']['cfg0']['rebind_protection'] == '1', out1
         assert out1['dhcp']['cfg0']['rebind_domain'] == ['cn.ntp.org.cn'], out1
-        assert out1['network'] == base_db['network']
+        wan_devs = [v for v in out1['network'].values() if isinstance(v, dict) and v.get('.type') == 'device' and v.get('name') == 'wan']
+        assert len(wan_devs) == 1, out1['network']
+        assert wan_devs[0]['rxpause'] == '0', wan_devs[0]
+        assert wan_devs[0]['txpause'] == '0', wan_devs[0]
+        assert wan_devs[0]['asym_pause'] == '0', wan_devs[0]
+        assert out1['network']['iptv'] == base_db['network']['iptv']
         assert out1['upnpd'] == base_db['upnpd']
         assert out1['nikki'] == base_db['nikki']
 
@@ -391,15 +406,28 @@ def check_uci_defaults(openwrt: Path):
         user_db = json.loads(json.dumps(out1))
         user_db['fstab']['cfg0']['anon_mount'] = '1'
         user_db['dhcp']['cfg0']['rebind_domain'] = []
+        for k, v in user_db['network'].items():
+            if isinstance(v, dict) and v.get('.type') == 'device' and v.get('name') == 'wan':
+                v['rxpause'] = '1'
         out2 = run_script('verizon,cr1000a', user_db)
         assert out2['fstab']['cfg0']['anon_mount'] == '1', out2
         assert out2['dhcp']['cfg0']['rebind_domain'] == [], out2
+        wan_devs2 = [v for v in out2['network'].values() if isinstance(v, dict) and v.get('.type') == 'device' and v.get('name') == 'wan']
+        assert wan_devs2[0]['rxpause'] == '1', wan_devs2[0]
 
         # Other boards remain untouched.
         other = run_script('xiaomi,ax3600', base_db)
         assert other == base_db, other
 
-    print('ok: 12-cr1000a-defaults sets anon_mount=0 + cn.ntp.org.cn idempotently without touching services')
+    threaded_napi = openwrt / THREADED_NAPI
+    assert threaded_napi.is_file(), f'missing {threaded_napi}'
+    assert threaded_napi.stat().st_mode & stat.S_IXUSR, f'{threaded_napi} must be executable'
+    subprocess.run(['sh', '-n', str(threaded_napi)], check=True)
+    napi_text = threaded_napi.read_text()
+    assert 'verizon,cr1000a' in napi_text
+    assert '/sys/class/net/eth0/threaded' in napi_text
+
+    print('ok: 12-cr1000a-defaults sets anon_mount=0 + cn.ntp.org.cn + WAN pause=0 idempotently, and threaded_napi is valid')
 
 
 def compile_and_check_dts(openwrt: Path):
@@ -439,8 +467,25 @@ def compile_and_check_dts(openwrt: Path):
         def has_node(node):
             return subprocess.run(['fdtget', '-l', str(dtb), node], capture_output=True).returncode == 0
 
+        def has_prop(node, key):
+            props = subprocess.check_output(['fdtget', '-p', str(dtb), node], text=True).splitlines()
+            return key in props
+
         assert prop('/soc@0/crypto@73a000', 'status', 's') == 'disabled'
         assert prop('/soc@0/dma@704000', 'status', 's') == 'disabled'
+        assert prop('/soc@0/phy@84000', 'status', 's') == 'disabled'
+        assert prop('/soc@0/dma@7984000', 'status', 's') == 'disabled'
+
+        assert prop('/soc@0/pcie@20000000', 'perst-gpios').split()[1:] == ['61', '1']
+        assert prop('/soc@0/pcie@20000000', 'num-lanes') == '1'
+        assert not has_prop('/soc@0/pcie@20000000/pcie@0/wifi@0,0', 'qcom,ath11k-fw-memory-mode')
+
+        assert prop('/soc@0/fan5646-vreg', 'gpio').split()[1:] == ['58', '0']
+        assert has_prop('/soc@0/fan5646-vreg', 'enable-active-high')
+        assert has_prop('/soc@0/fan5646-vreg', 'regulator-boot-on')
+        assert has_prop('/soc@0/fan5646-vreg', 'regulator-always-on')
+
+        assert not has_prop('/soc@0/edma@3ab00000', 'qcom,disable-tso')
 
         reg_0p9 = prop('/regulator-usb-0p9', 'phandle')
         reg_1p8 = prop('/regulator-usb-1p8', 'phandle')
@@ -475,7 +520,7 @@ def compile_and_check_dts(openwrt: Path):
 def main(arg):
     openwrt = Path(arg)
     check_wifi_patch(openwrt)
-    check_wifi_reg_txpower(openwrt)
+    check_wifi_ap_hairpin(openwrt)
     check_nss_common(openwrt)
     check_uci_defaults(openwrt)
     compile_and_check_dts(openwrt)

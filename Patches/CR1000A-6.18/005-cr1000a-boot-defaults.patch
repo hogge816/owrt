@@ -3,7 +3,7 @@ new file mode 100755
 index 0000000..c5d26f4
 --- /dev/null
 +++ b/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,56 @@
 +#!/bin/sh
 +
 +[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "verizon,cr1000a" ] || exit 0
@@ -36,4 +36,44 @@ index 0000000..c5d26f4
 +	uci -q commit system
 +fi
 +
++if [ "$(uci -q get system.@imm_init[0].cr1000a_wan_pause)" != "1" ]; then
++	wan_sec=""
++	for s in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='wan'$/\1/p"); do
++		if [ "$(uci -q get "network.$s")" = "device" ]; then
++			wan_sec="$s"
++			break
++		fi
++	done
++	if [ -z "$wan_sec" ]; then
++		wan_sec="$(uci -q add network device)"
++		uci -q set "network.$wan_sec.name=wan"
++	fi
++	if [ -n "$wan_sec" ]; then
++		[ -n "$(uci -q get "network.$wan_sec.rxpause")" ] || uci -q set "network.$wan_sec.rxpause=0"
++		[ -n "$(uci -q get "network.$wan_sec.txpause")" ] || uci -q set "network.$wan_sec.txpause=0"
++		[ -n "$(uci -q get "network.$wan_sec.asym_pause")" ] || uci -q set "network.$wan_sec.asym_pause=0"
++		uci -q commit network
++	fi
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q set system.@imm_init[0].cr1000a_wan_pause='1'
++	uci -q commit system
++fi
++
 +exit 0
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/init.d/threaded_napi b/target/linux/qualcommax/ipq807x/base-files/etc/init.d/threaded_napi
+new file mode 100755
+index 0000000..c1a2d3e
+--- /dev/null
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/init.d/threaded_napi
+@@ -0,0 +1,10 @@
++#!/bin/sh /etc/rc.common
++
++START=21
++
++boot() {
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "verizon,cr1000a" ] || return 0
++	[ "$(uci -q get network.@globals[0].threaded_napi)" = "0" ] && return 0
++	[ "$(uci -q get network.globals.threaded_napi)" = "0" ] && return 0
++	[ -e /sys/class/net/eth0/threaded ] && echo 1 > /sys/class/net/eth0/threaded
++}
+

@@ -83,16 +83,16 @@ def run(openwrt, command):
 
         fresh = generate('verizon,cr1000a', {})
         for i in range(3):
-            assert fresh[f'wireless.radio{i}.country'] == 'CN', fresh
+            assert fresh[f'wireless.radio{i}.country'] == 'US', fresh
             assert f'wireless.radio{i}.txpower' not in fresh, fresh
-        assert fresh['wireless.radio1.channel'] == '149', fresh
-        assert fresh['wireless.radio1.htmode'] == 'HE80', fresh
+        assert fresh['wireless.radio1.channel'] == '36', fresh
+        assert fresh['wireless.radio1.htmode'] == 'HE160', fresh
         assert 'wireless.radio1.auto_htmode' not in fresh, fresh
         assert 'wireless.radio1.channels' not in fresh, fresh
         assert fresh['wireless.radio2.disabled'] == '1', fresh
         assert all(f'wireless.radio{i}.disabled' not in fresh for i in (0, 1)), fresh
         assert fresh['wireless.default_radio0.ssid'] == 'CR1000A-Verizon-2.4G', fresh
-        print('ok: CR1000A CN / 5 GHz non-DFS ch149 HE80 / automatic power / 6 GHz disabled / upstream SSID')
+        print('ok: CR1000A US / 5 GHz ch36 HE160 / automatic power / 6 GHz disabled / upstream SSID')
         other = generate('verizon,another-board', {})
         assert all(other[f'wireless.radio{i}.country'] == 'DE' for i in range(3)), other
         assert other['wireless.radio1.channel'] == 'auto', other

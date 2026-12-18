@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-readonly source_rev=0e31e86879683ed45f4a1896af4aac4de40f4ee6
+readonly source_rev=8cfdd7fbf9c7d707152f40da328853c713bd357c
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
@@ -23,7 +23,7 @@ fail() { printf 'CR1000A: %s\n' "$*" >&2; exit 1; }
 require_source() {
     [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
     grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
-    grep -Fxq 'LINUX_VERSION-6.18 = .66' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
+    grep -Fxq 'LINUX_VERSION-6.18 = .67' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
 }
 
 # Fetch exactly one pinned commit of a repository into $3.
@@ -68,7 +68,7 @@ case "$action" in
         require_source
         for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults \
                  003-cr1000a-dts-boot-cleanups 004-nss-common-sync-state \
-                 005-cr1000a-boot-defaults 006-wifi-ucode-reg-txpower; do
+                 005-cr1000a-boot-defaults 006-wifi-ap-bridge-mcast-ucast; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
@@ -161,7 +161,7 @@ EOF
             manifests=("$target"/*.manifest)
             [[ ${#images[@]} == 1 && -s "${images[0]}" ]] || fail 'expected exactly one CR1000A sysupgrade'
             [[ ${#manifests[@]} == 1 ]] || fail 'expected exactly one package manifest'
-            grep -Eq '^kernel - 6\.18\.66([~ -]|$)' "${manifests[0]}" || fail 'unexpected manifest kernel'
+            grep -Eq '^kernel - 6\.18\.67([~ -]|$)' "${manifests[0]}" || fail 'unexpected manifest kernel'
 
             # A multi-profile target manifest may omit packages specific to the board.
             # Verify the actual sysupgrade, and do not offer an untested factory image.
@@ -187,16 +187,19 @@ EOF
             done
             wireless=$(unsquashfs -cat "$rootfs" lib/wifi/mac80211.uc)
             grep -Fq '== "verizon,cr1000a"' <<< "$wireless" || fail 'missing CR1000A wireless defaults'
+            grep -Fq "cr1000a ? 'US'" <<< "$wireless" || fail 'missing CR1000A US regulatory default'
             grep -Fq 'cr1000a && band_name' <<< "$wireless" || fail 'missing 6 GHz default disable'
-            grep -Fq "channel = '149'" <<< "$wireless" || fail 'missing 5 GHz non-DFS channel default'
-            mac80211_ucode=$(unsquashfs -cat "$rootfs" lib/netifd/wireless/mac80211.sh)
-            grep -Fq 'if (country && has_ifaces && !config.disabled)' <<< "$mac80211_ucode" \
-                || fail 'missing disabled-radio regdom guard in mac80211.sh'
-            grep -Fq 'apply_txpower(data);' <<< "$mac80211_ucode" \
-                || fail 'missing post-hostapd txpower apply in mac80211.sh'
+            grep -Fq "channel = '36'" <<< "$wireless" || fail 'missing 5 GHz channel 36 default'
+            grep -Fq "htmode = 'HE160'" <<< "$wireless" || fail 'missing 5 GHz HE160 default'
+            wifi_ap_ucode=$(unsquashfs -cat "$rootfs" usr/share/ucode/wifi/ap.uc)
+            grep -Fq 'bridge_mcast_to_ucast_off(config.network_bridge)' <<< "$wifi_ap_ucode" \
+                || fail 'missing bridge multicast-to-unicast hairpin check in ap.uc'
             boot_defaults=$(unsquashfs -cat "$rootfs" etc/uci-defaults/12-cr1000a-defaults)
             grep -Fq "anon_mount='0'" <<< "$boot_defaults" || fail 'missing CR1000A anon_mount disable'
             grep -Fq 'cn.ntp.org.cn' <<< "$boot_defaults" || fail 'missing cn.ntp.org.cn rebind whitelist'
+            grep -Fq 'cr1000a_wan_pause' <<< "$boot_defaults" || fail 'missing CR1000A WAN pause disable'
+            threaded_napi=$(unsquashfs -cat "$rootfs" etc/init.d/threaded_napi)
+            grep -Fq '/sys/class/net/eth0/threaded' <<< "$threaded_napi" || fail 'missing eth0 threaded NAPI init'
             firewall=$(unsquashfs -cat "$rootfs" etc/config/firewall)
             for option in flow_offloading flow_offloading_hw; do
                 grep -Eq "^[[:space:]]*option[[:space:]]+$option[[:space:]]+'?1'?[[:space:]]*$" <<< "$firewall" \
@@ -208,7 +211,7 @@ EOF
             [[ "$(unsquashfs -cat "$rootfs" usr/share/nss-wifi/wlan)" == 1 ]] || fail 'NSS lacks WLAN support'
 
             if [[ "$moca" == true ]]; then
-                for f in lib/modules/6.18.66/mxl371x.ko lib/modules/6.18.66/rtl9303-pcs.ko \
+                for f in lib/modules/6.18.67/mxl371x.ko lib/modules/6.18.67/rtl9303-pcs.ko \
                          lib/firmware/ccpu.elf.leucadia lib/firmware/{clink,mcast,rlapm,endet,sapm,rssi,platform}.bin; do
                     unsquashfs -cat "$rootfs" "$f" > /dev/null || fail "missing MoCA file $f"
                 done

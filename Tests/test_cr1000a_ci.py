@@ -23,7 +23,7 @@ class ConfigGateTests(unittest.TestCase):
         self.seed = SEED.read_text()
         self.moca_seed = MOCA_SEED.read_text()
         self.kconfig = self.source / '.config'
-        self.env = {**os.environ, 'WRT_HASH': '0e31e86879683ed45f4a1896af4aac4de40f4ee6'}
+        self.env = {**os.environ, 'WRT_HASH': '8cfdd7fbf9c7d707152f40da328853c713bd357c'}
 
     def gate(self, action, *args):
         return subprocess.run(['bash', str(GATE), action, str(self.source), *args],
@@ -211,11 +211,12 @@ class ConfigGateTests(unittest.TestCase):
             '003-cr1000a-dts-boot-cleanups',
             '004-nss-common-sync-state',
             '005-cr1000a-boot-defaults',
-            '006-wifi-ucode-reg-txpower',
+            '006-wifi-ap-bridge-mcast-ucast',
         ):
             patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
             self.assertTrue(patch.is_file(), f'missing {patch}')
             self.assertIn(name, gate_text)
+        self.assertFalse((ROOT / 'Patches/CR1000A-6.18/006-wifi-ucode-reg-txpower.patch').exists())
         self.assertIn('test_cr1000a_boot_optimizations.py', gate_text)
 
 
