@@ -212,12 +212,14 @@ class ConfigGateTests(unittest.TestCase):
             '004-nss-common-sync-state',
             '005-cr1000a-boot-defaults',
             '006-wifi-ap-bridge-mcast-ucast',
+            '007-rtl9303-svl-fid',
         ):
             patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
             self.assertTrue(patch.is_file(), f'missing {patch}')
             self.assertIn(name, gate_text)
         self.assertFalse((ROOT / 'Patches/CR1000A-6.18/006-wifi-ucode-reg-txpower.patch').exists())
         self.assertIn('test_cr1000a_boot_optimizations.py', gate_text)
+        self.assertIn('test_cr1000a_rtl9303_svl.py', gate_text)
 
 
 if __name__ == '__main__':

@@ -68,11 +68,13 @@ case "$action" in
         require_source
         for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults \
                  003-cr1000a-dts-boot-cleanups 004-nss-common-sync-state \
-                 005-cr1000a-boot-defaults 006-wifi-ap-bridge-mcast-ucast; do
+                 005-cr1000a-boot-defaults 006-wifi-ap-bridge-mcast-ucast \
+                 007-rtl9303-svl-fid; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
+        python3 "$repo_dir/Tests/test_cr1000a_rtl9303_svl.py" .
         python3 "$repo_dir/Tests/test_cr1000a_boot_optimizations.py" .
         ;;
     vantage)
