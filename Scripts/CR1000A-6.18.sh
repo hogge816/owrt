@@ -23,7 +23,7 @@ fail() { printf 'CR1000A: %s\n' "$*" >&2; exit 1; }
 require_source() {
     [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
     grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
-    grep -Fxq 'LINUX_VERSION-6.18 = .67' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
+    grep -Fxq 'LINUX_VERSION-6.18 = .68' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
 }
 
 # Fetch exactly one pinned commit of a repository into $3.
