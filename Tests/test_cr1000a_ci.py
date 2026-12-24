@@ -23,7 +23,7 @@ class ConfigGateTests(unittest.TestCase):
         self.seed = SEED.read_text()
         self.moca_seed = MOCA_SEED.read_text()
         self.kconfig = self.source / '.config'
-        self.env = {**os.environ, 'WRT_HASH': '8cfdd7fbf9c7d707152f40da328853c713bd357c'}
+        self.env = {**os.environ, 'WRT_HASH': '0205d9773b02b37bbb35f36cf2e26c7933756de3'}
 
     def gate(self, action, *args):
         return subprocess.run(['bash', str(GATE), action, str(self.source), *args],
@@ -91,8 +91,64 @@ class ConfigGateTests(unittest.TestCase):
         self.assertRegex(workflow, re.compile(r'^\s*workflow_dispatch:\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*permissions:\s*write-all\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*MOCA:\s*\n(?:\s+.*\n)*?\s+default:\s*true\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*SOURCE_REV:\s*\n(?:\s+.*\n)*?\s+default:\s*\x27\x27\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_SOURCE_REV:\s*\$\{\{\s*inputs\.SOURCE_REV\s*\}\}\s*$', re.M))
+        self.assertNotRegex(workflow, re.compile(r'\b[0-9a-f]{40}\b'))
         self.assertRegex(workflow, re.compile(r'^\s*WRT_ARTIFACT_ONLY:\s*\$\{\{\s*inputs\.TEST\s*\|\|\s*false\s*\}\}\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*WRT_MOCA:\s*\$\{\{\s*inputs\.MOCA\s*\}\}\s*$', re.M))
+
+    def test_collect_validates_hash_and_optional_source_rev(self):
+        self.kconfig.write_text(self.seed)
+        other_sha = '1' * 40
+        self.env['WRT_HASH'] = other_sha
+        result = self.gate('collect', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.env['WRT_HASH'] = 'not-a-sha'
+        result = self.gate('collect', 'true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('missing or invalid CI source revision', result.stderr)
+
+        self.env['WRT_HASH'] = other_sha
+        self.env['WRT_SOURCE_REV'] = '2' * 40
+        result = self.gate('collect', 'true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unexpected CI source revision', result.stderr)
+
+    def test_gate_auto_detects_6_18_point_release(self):
+        gate_text = GATE.read_text()
+        self.assertNotIn('source_rev=', gate_text)
+        self.assertNotRegex(gate_text, re.compile(r'6\.18\.(67|68)'))
+        self.assertNotRegex(gate_text, re.compile(r'LINUX_VERSION-6\.18 = \.[0-9]+'))
+
+        (self.source / 'target/linux/qualcommax').mkdir(parents=True)
+        (self.source / 'target/linux/generic').mkdir(parents=True)
+        makefile = self.source / 'target/linux/qualcommax/Makefile'
+        kfile = self.source / 'target/linux/generic/kernel-6.18'
+        subprocess.run(['git', 'init', '-q'], cwd=self.source, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=self.source, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'Test'], cwd=self.source, check=True)
+        makefile.write_text('KERNEL_PATCHVER:=6.18\n')
+        kfile.write_text('LINUX_VERSION-6.18 = .99\n')
+        subprocess.run(['git', 'add', '-A'], cwd=self.source, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'init'], cwd=self.source, check=True)
+
+        result = self.gate('apply')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('unexpected qualcommax kernel series', result.stderr)
+        self.assertNotIn('unexpected kernel point release', result.stderr)
+        self.assertNotIn('unexpected OpenWrt source revision', result.stderr)
+
+        kfile.write_text('LINUX_VERSION-6.18 = .invalid\n')
+        result = self.gate('apply')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unexpected kernel point release', result.stderr)
+
+        kfile.write_text('LINUX_VERSION-6.18 = .99\n')
+        makefile.write_text('KERNEL_PATCHVER:=6.12\n')
+        result = self.gate('apply')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unexpected qualcommax kernel series', result.stderr)
 
     def test_wrt_core_pins_ubuntu24_and_collects_before_release(self):
         core = (ROOT / '.github/workflows/WRT-CORE.yml').read_text()
@@ -212,14 +268,13 @@ class ConfigGateTests(unittest.TestCase):
             '004-nss-common-sync-state',
             '005-cr1000a-boot-defaults',
             '006-wifi-ap-bridge-mcast-ucast',
-            '007-rtl9303-svl-fid',
         ):
             patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
             self.assertTrue(patch.is_file(), f'missing {patch}')
             self.assertIn(name, gate_text)
         self.assertFalse((ROOT / 'Patches/CR1000A-6.18/006-wifi-ucode-reg-txpower.patch').exists())
+        self.assertFalse((ROOT / 'Patches/CR1000A-6.18/007-rtl9303-svl-fid.patch').exists())
         self.assertIn('test_cr1000a_boot_optimizations.py', gate_text)
-        self.assertIn('test_cr1000a_rtl9303_svl.py', gate_text)
 
 
 if __name__ == '__main__':

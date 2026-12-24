@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 set -euo pipefail
 
-readonly source_rev=8cfdd7fbf9c7d707152f40da328853c713bd357c
 readonly device=CONFIG_TARGET_DEVICE_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
 readonly repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 readonly patch_dir="$repo_dir/Patches/CR1000A-6.18"
@@ -20,10 +19,21 @@ readonly moca_packages=(kmod-phy-mxl371x mxl-firmware mxl-firmware-verizon-cr100
 
 fail() { printf 'CR1000A: %s\n' "$*" >&2; exit 1; }
 
+kernel_version() {
+    local point
+    point=$(sed -n 's/^LINUX_VERSION-6\.18 = \(\.[0-9][0-9]*\)$/\1/p' target/linux/generic/kernel-6.18 2>/dev/null)
+    [[ -n "$point" ]] || fail 'unexpected kernel point release'
+    printf '6.18%s\n' "$point"
+}
+
 require_source() {
-    [[ "$(git rev-parse HEAD)" == "$source_rev" ]] || fail 'unexpected OpenWrt source revision'
+    local head
+    head=$(git rev-parse HEAD) || fail 'missing OpenWrt git revision'
+    if [[ -n "${WRT_SOURCE_REV:-}" && "$head" != "$WRT_SOURCE_REV" ]]; then
+        fail 'unexpected OpenWrt source revision'
+    fi
     grep -Fxq 'KERNEL_PATCHVER:=6.18' target/linux/qualcommax/Makefile || fail 'unexpected qualcommax kernel series'
-    grep -Fxq 'LINUX_VERSION-6.18 = .68' target/linux/generic/kernel-6.18 || fail 'unexpected kernel point release'
+    kernel_version > /dev/null
 }
 
 # Fetch exactly one pinned commit of a repository into $3.
@@ -68,13 +78,11 @@ case "$action" in
         require_source
         for p in 001-ppe-cascaded-ingress-bridge-mac 002-wifi-cn-defaults \
                  003-cr1000a-dts-boot-cleanups 004-nss-common-sync-state \
-                 005-cr1000a-boot-defaults 006-wifi-ap-bridge-mcast-ucast \
-                 007-rtl9303-svl-fid; do
+                 005-cr1000a-boot-defaults 006-wifi-ap-bridge-mcast-ucast; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
-        python3 "$repo_dir/Tests/test_cr1000a_rtl9303_svl.py" .
         python3 "$repo_dir/Tests/test_cr1000a_boot_optimizations.py" .
         ;;
     vantage)
@@ -140,7 +148,10 @@ EOF
         check_config "${3:-false}"
         ;;
     collect)
-        [[ "${WRT_HASH:-}" == "$source_rev" ]] || fail 'unexpected CI source revision'
+        [[ "${WRT_HASH:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'missing or invalid CI source revision'
+        if [[ -n "${WRT_SOURCE_REV:-}" && "$WRT_HASH" != "$WRT_SOURCE_REV" ]]; then
+            fail 'unexpected CI source revision'
+        fi
         [[ "${3:-}" == true || "${3:-}" == false ]] || fail 'collect requires a config-only boolean'
         moca=${4:-false}
         [[ "$moca" == true || "$moca" == false ]] || fail 'collect MoCA flag must be true or false'
@@ -148,6 +159,9 @@ EOF
         mkdir upload
         cp -- .config upload/resolved.config
         printf 'openwrt=%s\nbuilder=%s\nmoca=%s\n' "$WRT_HASH" "${GITHUB_SHA:-local}" "$moca" > upload/source.txt
+        if [[ -f target/linux/generic/kernel-6.18 ]]; then
+            printf 'kernel=%s\n' "$(kernel_version)" >> upload/source.txt
+        fi
         if [[ "${WRT_THEME:-}" == vantage ]]; then
             printf 'vantage=%s\n' "$vantage_rev" >> upload/source.txt
         elif [[ "${WRT_THEME:-}" == maofan ]]; then
@@ -163,7 +177,8 @@ EOF
             manifests=("$target"/*.manifest)
             [[ ${#images[@]} == 1 && -s "${images[0]}" ]] || fail 'expected exactly one CR1000A sysupgrade'
             [[ ${#manifests[@]} == 1 ]] || fail 'expected exactly one package manifest'
-            grep -Eq '^kernel - 6\.18\.67([~ -]|$)' "${manifests[0]}" || fail 'unexpected manifest kernel'
+            kver=$(kernel_version)
+            grep -Eq "^kernel - ${kver//./\\.}([~ -]|$)" "${manifests[0]}" || fail "unexpected manifest kernel (expected $kver)"
 
             # A multi-profile target manifest may omit packages specific to the board.
             # Verify the actual sysupgrade, and do not offer an untested factory image.
@@ -213,7 +228,7 @@ EOF
             [[ "$(unsquashfs -cat "$rootfs" usr/share/nss-wifi/wlan)" == 1 ]] || fail 'NSS lacks WLAN support'
 
             if [[ "$moca" == true ]]; then
-                for f in lib/modules/6.18.67/mxl371x.ko lib/modules/6.18.67/rtl9303-pcs.ko \
+                for f in "lib/modules/$kver/mxl371x.ko" "lib/modules/$kver/rtl9303-pcs.ko" \
                          lib/firmware/ccpu.elf.leucadia lib/firmware/{clink,mcast,rlapm,endet,sapm,rssi,platform}.bin; do
                     unsquashfs -cat "$rootfs" "$f" > /dev/null || fail "missing MoCA file $f"
                 done

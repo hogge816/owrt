@@ -1,8 +1,8 @@
 diff --git a/package/qca-nss/nss-wifi-drv/src/nss_core.c b/package/qca-nss/nss-wifi-drv/src/nss_core.c
-index 4a2e61d..8d49391 100644
+index fcdd46a..aff82a3 100644
 --- a/package/qca-nss/nss-wifi-drv/src/nss_core.c
 +++ b/package/qca-nss/nss-wifi-drv/src/nss_core.c
-@@ -1873,6 +1873,24 @@ static struct platform_driver nss_driver = {
+@@ -1912,6 +1912,24 @@ static struct platform_driver nss_driver = {
  	},
  };
  
@@ -27,9 +27,9 @@ index 4a2e61d..8d49391 100644
  /* The flow table's own state outlives any one core, and its registrations are
   * per module rather than per device, so it is set up and torn down here rather
   * than beside a device.
-@@ -1897,8 +1915,14 @@ static int __init nss_module_init(void)
+@@ -1940,8 +1958,14 @@ static int __init nss_module_init(void)
  	if (ret)
- 		goto redir;
+ 		goto bridge;
  
 +	ret = platform_driver_register(&nss_common_driver);
 +	if (ret)
@@ -39,14 +39,14 @@ index 4a2e61d..8d49391 100644
  
 +drv:
 +	platform_driver_unregister(&nss_driver);
+ bridge:
+ 	nss_bridge_exit();
  redir:
- 	nss_redir_exit();
- mc:
-@@ -1912,6 +1936,7 @@ module_init(nss_module_init);
+@@ -1957,6 +1981,7 @@ module_init(nss_module_init);
  
  static void __exit nss_module_exit(void)
  {
 +	platform_driver_unregister(&nss_common_driver);
  	platform_driver_unregister(&nss_driver);
+ 	nss_bridge_exit();
  	nss_redir_exit();
- 	nss_wifili_me_exit();

@@ -11,6 +11,11 @@ on:
         description: Include MoCA 2.5 driver, firmware, and DTB.
         type: boolean
         default: true
+      SOURCE_REV:
+        description: Optional upstream commit SHA; leave empty to use latest owrt branch HEAD.
+        type: string
+        required: false
+        default: ''
 
 permissions: write-all
 
@@ -28,7 +33,7 @@ jobs:
       WRT_REPO: https://github.com/VIKINGYFY/immortalwrt.git
       WRT_BRANCH: owrt
       WRT_SOURCE: VIKINGYFY/immortalwrt
-      WRT_SOURCE_REV: 8cfdd7fbf9c7d707152f40da328853c713bd357c
+      WRT_SOURCE_REV: ${{ inputs.SOURCE_REV }}
       WRT_RUNNER: ubuntu-24.04
       WRT_ARTIFACT_ONLY: ${{ inputs.TEST || false }}
       WRT_TEST: ${{ inputs.TEST || false }}
