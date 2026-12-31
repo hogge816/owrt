@@ -268,6 +268,8 @@ class ConfigGateTests(unittest.TestCase):
             '004-nss-common-sync-state',
             '005-cr1000a-boot-defaults',
             '006-wifi-ap-bridge-mcast-ucast',
+            '007-ath11k-srng-cache-clean',
+            '008-flowtable-final-stats-sync',
         ):
             patch = ROOT / f'Patches/CR1000A-6.18/{name}.patch'
             self.assertTrue(patch.is_file(), f'missing {patch}')
@@ -275,6 +277,26 @@ class ConfigGateTests(unittest.TestCase):
         self.assertFalse((ROOT / 'Patches/CR1000A-6.18/006-wifi-ucode-reg-txpower.patch').exists())
         self.assertFalse((ROOT / 'Patches/CR1000A-6.18/007-rtl9303-svl-fid.patch').exists())
         self.assertIn('test_cr1000a_boot_optimizations.py', gate_text)
+
+    def test_pr28166_stage1_patches_apply_and_skip_when_upstreamed(self):
+        gate_text = GATE.read_text()
+        self.assertIn('dma_sync_single_for_device.*ring_base_paddr', gate_text)
+        self.assertIn('flow_offload_stats_sync', gate_text)
+        subprocess.run(['git', 'init', '-q'], cwd=self.source, check=True)
+        for name, expected in (
+            (
+                '007-ath11k-srng-cache-clean.patch',
+                'package/kernel/mac80211/patches/ath11k/1005-wifi-ath11k-clean-the-cache-of-a-ring-before-the-device-writes-to-it.patch',
+            ),
+            (
+                '008-flowtable-final-stats-sync.patch',
+                'target/linux/generic/pending-6.18/719-netfilter-flowtable-count-what-a-flow-has-forwarded-last.patch',
+            ),
+        ):
+            patch = ROOT / 'Patches/CR1000A-6.18' / name
+            subprocess.run(['git', 'apply', '--check', str(patch)], cwd=self.source, check=True)
+            subprocess.run(['git', 'apply', str(patch)], cwd=self.source, check=True)
+            self.assertTrue((self.source / expected).is_file(), f'missing {expected}')
 
 
 if __name__ == '__main__':

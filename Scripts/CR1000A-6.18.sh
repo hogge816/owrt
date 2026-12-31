@@ -82,6 +82,18 @@ case "$action" in
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
+        if grep -Rq 'dma_sync_single_for_device.*ring_base_paddr' package/kernel/mac80211/patches/ath11k/ 2>/dev/null; then
+            printf 'CR1000A: upstream already includes ath11k SRNG cache clean, skipping 007\n'
+        else
+            git apply --check "$patch_dir/007-ath11k-srng-cache-clean.patch"
+            git apply "$patch_dir/007-ath11k-srng-cache-clean.patch"
+        fi
+        if grep -Rq 'flow_offload_stats_sync' target/linux/generic/ 2>/dev/null; then
+            printf 'CR1000A: upstream already includes flowtable final stats sync, skipping 008\n'
+        else
+            git apply --check "$patch_dir/008-flowtable-final-stats-sync.patch"
+            git apply "$patch_dir/008-flowtable-final-stats-sync.patch"
+        fi
         python3 "$repo_dir/Tests/test_cr1000a_ppe.py" .
         python3 "$repo_dir/Tests/test_cr1000a_boot_optimizations.py" .
         ;;
