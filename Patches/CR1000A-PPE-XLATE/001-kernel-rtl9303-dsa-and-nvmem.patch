@@ -1,8 +1,8 @@
-diff --git a/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch b/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch
+diff --git a/target/linux/qualcommax/patches-6.18/0990-net-dsa-add-rtl9303-8021ad-tag-driver.patch b/target/linux/qualcommax/patches-6.18/0990-net-dsa-add-rtl9303-8021ad-tag-driver.patch
 new file mode 100644
 index 0000000..1111111
 --- /dev/null
-+++ b/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch
++++ b/target/linux/qualcommax/patches-6.18/0990-net-dsa-add-rtl9303-8021ad-tag-driver.patch
 @@ -0,0 +1,133 @@
 +From: ViKing <viking.yfy@qq.com>
 +Subject: [PATCH] net: dsa: add service tags for external RTL9303 switches
@@ -137,11 +137,11 @@ index 0000000..1111111
 ++MODULE_LICENSE("GPL");
 ++MODULE_DESCRIPTION("RTL9303 external CPU service VLAN tags");
 ++MODULE_ALIAS_DSA_TAG_DRIVER(DSA_TAG_PROTO_RTL9303_8021AD, "rtl9303-8021ad");
-diff --git a/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch b/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch
+diff --git a/target/linux/qualcommax/patches-6.18/0991-net-dsa-expose-symmetric-conduit-vlan.patch b/target/linux/qualcommax/patches-6.18/0991-net-dsa-expose-symmetric-conduit-vlan.patch
 new file mode 100644
 index 0000000..1111111
 --- /dev/null
-+++ b/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch
++++ b/target/linux/qualcommax/patches-6.18/0991-net-dsa-expose-symmetric-conduit-vlan.patch
 @@ -0,0 +1,21 @@
 +From: ViKing <viking.yfy@qq.com>
 +Subject: [PATCH] net: dsa: expose a bidirectional conduit VLAN
@@ -164,11 +164,11 @@ index 0000000..1111111
 + 
 + 	int	(*port_change_conduit)(struct dsa_switch *ds, int port,
 + 				       struct net_device *conduit,
-diff --git a/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch b/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch
+diff --git a/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch b/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch
 new file mode 100644
 index 0000000..1111111
 --- /dev/null
-+++ b/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch
++++ b/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch
 @@ -0,0 +1,62 @@
 +From: ViKing <viking.yfy@qq.com>
 +Date: Thu, 10 Dec 2026 19:58:00 +0800

@@ -9,15 +9,15 @@ import tempfile
 
 
 def check_source(root: Path) -> None:
-    # 1. Tag driver value must not collide with QCA_ETYPE (35).
-    p753 = root / 'target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch'
+    # 1. Tag driver value must not collide with QCA_ETYPE (35) and must run after 0955.
+    p753 = root / 'target/linux/qualcommax/patches-6.18/0990-net-dsa-add-rtl9303-8021ad-tag-driver.patch'
     txt753 = p753.read_text()
-    assert 'DSA_TAG_PROTO_RTL9303_8021AD_VALUE\t36' in txt753, '753 must use value 36'
+    assert 'DSA_TAG_PROTO_RTL9303_8021AD_VALUE\t36' in txt753, '0990 must use value 36'
     assert '35' not in txt753.split('--- a/net/dsa/Kconfig')[0].split('RTL9303_8021AD_VALUE')[1][:4]
 
     for rel in (
-        'target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch',
-        'target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch',
+        'target/linux/qualcommax/patches-6.18/0991-net-dsa-expose-symmetric-conduit-vlan.patch',
+        'target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch',
         'target/linux/generic/pending-6.18/809-03-nvmem-layouts-u-boot-env-decode-mac-base.patch',
         'target/linux/generic/pending-6.18/809-04-nvmem-layouts-reject-invalid-mac-base-addresses.patch',
         'target/linux/qualcommax/base-files/lib/upgrade/api-verizon.sh',
