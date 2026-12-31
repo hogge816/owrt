@@ -71,11 +71,11 @@ import_vf_assets() {
         cp -r -- "$work/$p" "$p"
     done
 
-    mkdir -p package/firmware/ipq-wifi/files
-    cp -- "$work/package/firmware/ipq-wifi/src/board-verizon_cr1000a.ipq8074" package/firmware/ipq-wifi/files/
-    cp -- "$work/package/firmware/ipq-wifi/src/board-verizon_cr1000a.qcn9074" package/firmware/ipq-wifi/files/
-    printf '%s  package/firmware/ipq-wifi/files/board-verizon_cr1000a.ipq8074\n' "$bdf_ipq8074_sha256" | sha256sum -c -
-    printf '%s  package/firmware/ipq-wifi/files/board-verizon_cr1000a.qcn9074\n' "$bdf_qcn9074_sha256" | sha256sum -c -
+    mkdir -p package/firmware/ipq-wifi/src
+    cp -- "$work/package/firmware/ipq-wifi/src/board-verizon_cr1000a.ipq8074" package/firmware/ipq-wifi/src/
+    cp -- "$work/package/firmware/ipq-wifi/src/board-verizon_cr1000a.qcn9074" package/firmware/ipq-wifi/src/
+    printf '%s  package/firmware/ipq-wifi/src/board-verizon_cr1000a.ipq8074\n' "$bdf_ipq8074_sha256" | sha256sum -c -
+    printf '%s  package/firmware/ipq-wifi/src/board-verizon_cr1000a.qcn9074\n' "$bdf_qcn9074_sha256" | sha256sum -c -
 }
 
 check_config() {
@@ -186,6 +186,17 @@ case "$action" in
                 unsquashfs -cat "$rootfs" "lib/apk/packages/$pkg.list" > /dev/null \
                     || fail "missing $pkg in CR1000A-PPE-XLATE rootfs"
             done
+            wifi_list=$(unsquashfs -cat "$rootfs" lib/apk/packages/ipq-wifi-verizon_cr1000a.list)
+            grep -Fq 'lib/firmware/ath11k/IPQ8074/hw2.0/board-2.bin' <<< "$wifi_list" \
+                || fail 'ipq-wifi-verizon_cr1000a missing IPQ8074/hw2.0/board-2.bin'
+            grep -Fq 'lib/firmware/ath11k/QCN9074/hw1.0/board-2.bin' <<< "$wifi_list" \
+                || fail 'ipq-wifi-verizon_cr1000a missing QCN9074/hw1.0/board-2.bin'
+            got_ipq_bdf=$(unsquashfs -cat "$rootfs" lib/firmware/ath11k/IPQ8074/hw2.0/board-2.bin | sha256sum | awk '{print $1}')
+            [[ "$got_ipq_bdf" == "$bdf_ipq8074_sha256" ]] \
+                || fail "unexpected IPQ8074 board-2.bin sha256: $got_ipq_bdf"
+            got_qcn_bdf=$(unsquashfs -cat "$rootfs" lib/firmware/ath11k/QCN9074/hw1.0/board-2.bin | sha256sum | awk '{print $1}')
+            [[ "$got_qcn_bdf" == "$bdf_qcn9074_sha256" ]] \
+                || fail "unexpected QCN9074 board-2.bin sha256: $got_qcn_bdf"
             ! unsquashfs -cat "$rootfs" "lib/apk/packages/kmod-nss-wifi-drv.list" > /dev/null 2>&1 \
                 || fail 'unexpected kmod-nss-wifi-drv in ppe-xlate rootfs'
             unsquashfs -cat "$rootfs" lib/upgrade/api-verizon.sh > /dev/null \
@@ -204,6 +215,9 @@ case "$action" in
             tar --extract --to-stdout --file "${images[0]}" sysupgrade-verizon_cr1000a/kernel > "$fit"
             [[ "$(fdtget -t s "$fit" /configurations default)" == config@verizon_cr1000a ]] \
                 || fail 'unexpected FIT default configuration'
+            dumpimage -T flat_dt -p 0 -o "$target/.cr1000a-ppe-xlate-kernel.gz" "$fit"
+            python3 -c 'import gzip, sys; data = gzip.open(sys.argv[1]).read(); assert b"blk_nvmem" in data, "kernel lacks CONFIG_NVMEM_BLOCK (blk_nvmem)"' \
+                "$target/.cr1000a-ppe-xlate-kernel.gz"
             dumpimage -T flat_dt -p 1 -o "$dtb" "$fit"
             python3 "$repo_dir/Tests/test_cr1000a_ppe_xlate.py" --dtb "$dtb" ${moca:+--moca="$moca"}
 

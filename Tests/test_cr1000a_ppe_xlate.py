@@ -26,6 +26,17 @@ def check_source(root: Path) -> None:
     ):
         assert (root / rel).is_file(), f'missing {rel}'
 
+    assert 'CONFIG_BLOCK_NOTIFIERS=y' in (root / 'target/linux/qualcommax/ipq807x/config-default').read_text().splitlines(), \
+        'ipq807x/config-default must enable CONFIG_BLOCK_NOTIFIERS=y for 0:APPSBLENV'
+    assert 'CONFIG_NVMEM_BLOCK=y' in (root / 'target/linux/qualcommax/ipq807x/config-default').read_text().splitlines(), \
+        'ipq807x/config-default must enable CONFIG_NVMEM_BLOCK=y for 0:APPSBLENV'
+    assert (root / 'package/firmware/ipq-wifi/src/board-verizon_cr1000a.ipq8074').is_file(), \
+        'CR1000A IPQ8074 BDF must be in ipq-wifi/src/ (Build/Prepare/Default ignores files/)'
+    assert (root / 'package/firmware/ipq-wifi/src/board-verizon_cr1000a.qcn9074').is_file(), \
+        'CR1000A QCN9074 BDF must be in ipq-wifi/src/ (Build/Prepare/Default ignores files/)'
+    assert not (root / 'package/firmware/ipq-wifi/files/board-verizon_cr1000a.ipq8074').exists(), \
+        'unexpected stale CR1000A BDF in ipq-wifi/files/'
+
     # 2. ppe_v1 RTL9303 cascade & RX ordering invariants.
     ppe = root / 'target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1'
     l2h = (ppe / 'ppe_l2.h').read_text()
