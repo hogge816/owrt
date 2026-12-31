@@ -1,0 +1,148 @@
+diff --git a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+--- a/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
++++ b/package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
+@@ -29,6 +29,7 @@
+ }
+ 
+ let provision_country = provision_country_get();
++let cr1000a = trim(readfile("/tmp/sysinfo/board_name") ?? "") == "verizon,cr1000a";
+ 
+ let idx = 0;
+ let commit;
+@@ -114,6 +115,15 @@
+ 
+ 		if (provision_country)
+ 			country = provision_country;
++		if (cr1000a) {
++			country = 'US';
++			if (band_name == '5g') {
++				channel = '36';
++				htmode = 'HE160';
++			}
++			if (band_name != '6g')
++				encryption = 'psk2';
++		}
+ 
+ 		if (!country && band_name != '2g')
+ 			defaults = null;
+@@ -129,6 +139,7 @@
+ set ${s}.htmode='${htmode}'
+ set ${s}.country='${country || ''}'
+ set ${s}.num_global_macaddr='${num_global_macaddr || ''}'
++set ${s}.disabled='${cr1000a && band_name == '6g' ? 1 : 0}'
+ 
+ set ${si}=wifi-iface
+ set ${si}.device='${name}'
+@@ -137,7 +148,7 @@
+ set ${si}.ssid='${defaults?.ssid || "OpenWrt"}'
+ set ${si}.encryption='${defaults?.encryption || encryption}'
+ set ${si}.key='${defaults?.key || ""}'
+-set ${si}.disabled='${defaults ? 0 : 1}'
++set ${si}.disabled='${cr1000a ? (band_name == '6g' ? 1 : 0) : (defaults ? 0 : 1)}'
+ 
+ `);
+ 		config[name] = {};
+diff --git a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+--- a/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
++++ b/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/ap.uc
+@@ -10,6 +10,16 @@
+ } from 'wifi.common';
+ import * as netifd from 'wifi.netifd';
+ import * as iface from 'wifi.iface';
++
++function bridge_mcast_to_ucast_off(bridge) {
++	let off = false;
++
++	libuci.cursor().foreach('network', 'device', (s) => {
++		if (s.name == bridge && s.multicast_to_unicast == '0')
++			off = true;
++	});
++	return off;
++}
+ 
+ const PSK_HEX = /^[0-9a-fA-F]{64}$/;
+ 
+@@ -174,7 +184,9 @@
+ 	else
+ 		append('bss', config.ifname);
+ 
+-	if (config.multicast_to_unicast || config.proxy_arp)
++	if (config.multicast_to_unicast || config.proxy_arp ||
++	    (config.network_bridge && config.multicast_to_unicast !== false && !config.ap_isolate &&
++	     !bridge_mcast_to_ucast_off(config.network_bridge)))
+ 		config.ap_isolate = 1;
+ 
+ 	if (config.proxy_arp)
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults b/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults
+new file mode 100755
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults
+@@ -0,0 +1,67 @@
++#!/bin/sh
++
++[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "verizon,cr1000a" ] || exit 0
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_emmc_nomount)" != "1" ]; then
++	uci -q get fstab.@global[0] >/dev/null || uci -q add fstab global >/dev/null
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q batch <<-EOF
++		set fstab.@global[0].anon_mount='0'
++		commit fstab
++
++		set system.@imm_init[0].cr1000a_emmc_nomount='1'
++		commit system
++	EOF
++fi
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_dns_rebind)" != "1" ]; then
++	if uci -q get dhcp.@dnsmasq[0] >/dev/null; then
++		rebind_domains="$(uci -q get dhcp.@dnsmasq[0].rebind_domain)"
++		case " $rebind_domains " in
++			*" cn.ntp.org.cn "*) ;;
++			*)
++				uci -q add_list dhcp.@dnsmasq[0].rebind_domain='cn.ntp.org.cn'
++				uci -q commit dhcp
++				;;
++		esac
++	fi
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q set system.@imm_init[0].cr1000a_dns_rebind='1'
++	uci -q commit system
++fi
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_wan_pause)" != "1" ]; then
++	wan_sec=""
++	for s in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='wan'$/\1/p"); do
++		if [ "$(uci -q get "network.$s")" = "device" ]; then
++			wan_sec="$s"
++			break
++		fi
++	done
++	if [ -z "$wan_sec" ]; then
++		wan_sec="$(uci -q add network device)"
++		uci -q set "network.$wan_sec.name=wan"
++	fi
++	if [ -n "$wan_sec" ]; then
++		[ -n "$(uci -q get "network.$wan_sec.rxpause")" ] || uci -q set "network.$wan_sec.rxpause=0"
++		[ -n "$(uci -q get "network.$wan_sec.txpause")" ] || uci -q set "network.$wan_sec.txpause=0"
++		[ -n "$(uci -q get "network.$wan_sec.asym_pause")" ] || uci -q set "network.$wan_sec.asym_pause=0"
++		uci -q commit network
++	fi
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q set system.@imm_init[0].cr1000a_wan_pause='1'
++	uci -q commit system
++fi
++
++if [ "$(uci -q get system.@imm_init[0].cr1000a_flow_offload)" != "1" ]; then
++	if uci -q get firewall.@defaults[0] >/dev/null; then
++		uci -q set firewall.@defaults[0].flow_offloading='1'
++		uci -q set firewall.@defaults[0].flow_offloading_hw='1'
++		uci -q commit firewall
++	fi
++	uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
++	uci -q set system.@imm_init[0].cr1000a_flow_offload='1'
++	uci -q commit system
++fi
++
++exit 0

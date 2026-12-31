@@ -1,0 +1,31 @@
+diff --git a/package/kernel/rtl9303/src/rtl9303-mdio.c b/package/kernel/rtl9303/src/rtl9303-mdio.c
+index 58d7291..9012996 100644
+--- a/package/kernel/rtl9303/src/rtl9303-mdio.c
++++ b/package/kernel/rtl9303/src/rtl9303-mdio.c
+@@ -1037,16 +1037,22 @@ static int rtmd_map_ports(struct device *dev)
+ 			continue;
+ 		}
+ 
++		struct fwnode_handle *fw_bus __free(fwnode_handle) = rtmd_get_bus_node(fw_phy);
++		if (!fw_bus)
++			return dev_err_probe(dev, -EINVAL, "%pfwP no bus number\n", fw_phy);
++
++		struct fwnode_handle *fw_mdio __free(fwnode_handle) = fwnode_get_parent(fw_bus);
++		if (fw_mdio != fw_dev)
++			continue;
++
+ 		if (fwnode_property_read_u32(fw_phy, "reg", &smi_addr))
+ 			return dev_err_probe(dev, -EINVAL, "%pfwP no phy address\n", fw_phy);
+ 
+ 		if (smi_addr >= PHY_MAX_ADDR)
+ 			return dev_err_probe(dev, -EINVAL, "%pfwP illegal phy address\n", fw_phy);
+ 
+-		struct fwnode_handle *fw_bus __free(fwnode_handle) = rtmd_get_bus_node(fw_phy);
+-		if (!fw_bus || fwnode_property_read_u32(fw_bus, "reg", &smi_bus))
+-			return dev_err_probe(dev, -EINVAL, "%pfwP no bus number\n",
+-					     fw_bus ?: fw_phy);
++		if (fwnode_property_read_u32(fw_bus, "reg", &smi_bus))
++			return dev_err_probe(dev, -EINVAL, "%pfwP no bus number\n", fw_bus);
+ 
+ 		if (smi_bus >= ctrl->cfg->num_buses)
+ 			return dev_err_probe(dev, -EINVAL, "%pfwP illegal bus number\n", fw_bus);

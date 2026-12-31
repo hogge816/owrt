@@ -1,0 +1,460 @@
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h
+@@ -19,6 +19,20 @@
+ struct sk_buff;
+ 
+ #define PPE_LAGS		2
++#define PPE_DSA_PORTS		8
++#define PPE_RTL9303_RX_VID_BASE	0xe00
++#define PPE_RTL9303_TX_VID_BASE	0xf00
++#define PPE_RTL9303_VID_MASK	0xf00
++
++static inline u16 ppe_rtl9303_rx_vid(u8 sw, u8 port)
++{
++	return PPE_RTL9303_RX_VID_BASE | ((sw & 7) << 5) | (port & 31);
++}
++
++static inline u16 ppe_rtl9303_tx_vid(u8 sw, u8 port)
++{
++	return PPE_RTL9303_TX_VID_BASE | ((sw & 7) << 5) | (port & 31);
++}
+ 
+ /*
+  * Domains with a fixed number: interfaces outside every bridge that have none
+@@ -214,11 +228,30 @@
+  * @atomic_nb: addresses
+  * @blocking_nb: the bridge's other events
+  */
++/**
++ * struct ppe_dsa_port - a cascaded RTL9303 user port behind a conduit
++ * @dev: user netdev pointer identity (cleared on NETDEV_UNREGISTER)
++ * @conduit: physical PPE port id carrying the 802.1ad service tags
++ * @vsi: dedicated routing domain copying PPE_VSI_ALONE
++ * @rule: ingress XLT rule index matching @rx_vid without stripping it
++ * @rx_vid: switch-to-SoC S-tag (0xe00 | (sw << 5) | port)
++ * @tx_vid: SoC-to-switch S-tag (0xf00 | (sw << 5) | port)
++ */
++struct ppe_dsa_port {
++	const struct net_device *dev;
++	u8 conduit;
++	u8 vsi;
++	s8 rule;
++	u16 rx_vid;
++	u16 tx_vid;
++};
++
+ struct ppe_l2 {
+ 	spinlock_t lock;
+ 	struct list_head bridges;
+ 	struct list_head uppers;
+ 	struct ppe_lag lags[PPE_LAGS];
++	struct ppe_dsa_port dsa[PPE_DSA_PORTS];
+ 	struct ppe_retag retags[PPE_RETAGS];
+ 	u8 retag_count;
+ 	u8 retag_used;
+@@ -280,6 +313,8 @@
+ 	bool bridged;
+ 	u16 vid;
+ 	u16 tag;
++	u16 s_vid;
++	u16 tx_s_vid;
+ };
+ 
+ /* ppe_l2.c */
+@@ -298,6 +333,9 @@
+ u8 ppe_l2_ports_of(struct ppe *ppe, const struct net_device *dev);
+ int ppe_l2_end(struct ppe *ppe, const struct net_device *dev, u16 vid,
+ 	       struct ppe_l2_end *end);
++int ppe_l2_dsa_end(struct ppe *ppe, const struct net_device *dev, u16 vid,
++		   struct ppe_l2_end *end);
++void ppe_l2_dsa_leave(struct ppe *ppe, const struct net_device *dev);
+ struct ppe_bridge *ppe_bridge_find(struct ppe *ppe, const struct net_device *dev);
+ struct ppe_bridge *ppe_bridge_of(struct ppe *ppe, struct net_device *dev);
+ int ppe_l2_lane_end(struct ppe *ppe, struct net_device *dev, u16 vid,
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c
+@@ -14,6 +14,7 @@
+ #include <linux/etherdevice.h>
+ #include <linux/if_bridge.h>
+ #include <linux/rtnetlink.h>
++#include <net/dsa.h>
+ #include <net/switchdev.h>
+ 
+ #include "ppe_flow.h"
+@@ -723,6 +724,41 @@
+ 		   (filtering ? PPE_BRIDGED_NO_STAG : 0) |
+ 		   (port->l2.br->queriers ? PPE_BRIDGED_NO_GROUP : 0) |
+ 		   (ppe_port_waits(ppe, port) ? PPE_BRIDGED_WAITS : 0));
++}
++
++/* Cascaded RTL9303 DSA user ports */
++
++static void ppe_l2_dsa_apply(struct ppe *ppe)
++{
++	u32 alone[PPE_WORDS_vsi];
++	unsigned int i;
++
++	ppe_tbl_get(ppe, PPE_TBL_VSI, PPE_VSI_ALONE, alone);
++	for (i = 0; i < PPE_DSA_PORTS; i++) {
++		struct ppe_dsa_port *d = &ppe->l2->dsa[i];
++		struct ppe_xlt_rule rule = {
++			.valid = 1,
++			.ports = d->dev ? BIT(d->conduit) : 0,
++			.s_fmt = PPE_FMT_TAGGED,
++			.s_vid_en = 1,
++			.s_vid = d->rx_vid,
++			.c_fmt = PPE_FMT_UNTAGGED,
++		};
++		struct ppe_xlt_action action = {
++			.vsi_en = 1,
++			.vsi = d->vsi,
++			/* Leave the 0xe.. S-tag intact for tag_rtl9303_8021ad. */
++		};
++
++		if (d->rule < 0)
++			continue;
++		if (d->dev) {
++			ppe_sync(ppe, PPE_TBL_VSI, d->vsi, alone);
++			ppe_sync_reg(ppe, PPE_TBL_EG_VSI_TAG, d->vsi,
++				     PPE_EG_VSI_TAG_DEFAULT);
++		}
++		ppe_rule_apply(ppe, d->rule, &rule, &action);
++	}
+ }
+ 
+ /* Interfaces of other devices */
+@@ -1053,6 +1089,7 @@
+ 	ppe_lanes_find(ppe);
+ 	ppe_ifaces_apply(ppe, true);
+ 	ppe_uppers_apply(ppe);
++	ppe_l2_dsa_apply(ppe);
+ 	list_for_each_entry(b, &l2->bridges, list) {
+ 		list_for_each_entry(v, &b->vlans, list) {
+ 			ppe_vlan_domain_apply(ppe, b, v);
+@@ -1398,6 +1435,124 @@
+ 	}
+ 
+ 	return 0;
++}
++
++/**
++ * ppe_l2_dsa_end() - map a cascaded RTL9303 user port onto its conduit
++ * @ppe: the packet engine
++ * @dev: candidate DSA user netdev
++ * @vid: customer 802.1Q VID (only 0 is offloaded)
++ * @end: filled with conduit port, dedicated VSI and RX/TX S-tag VIDs
++ *
++ * Return: 0 on match, -ENODEV if not an RTL9303 port behind this switch,
++ * -EOPNOTSUPP for tagged uppers, or -ENOSPC when VSI/rule slots are full.
++ */
++int ppe_l2_dsa_end(struct ppe *ppe, const struct net_device *dev, u16 vid,
++		   struct ppe_l2_end *end)
++{
++	const struct net_device *conduit;
++	struct ppe_dsa_port *d, *free = NULL;
++	struct ppe_port *port;
++	u16 rx_vid, tx_vid;
++	unsigned int i;
++	int vsi, rule;
++
++	scoped_guard(rcu) {
++		const struct dsa_port *dp = dsa_port_from_netdev((struct net_device *)dev);
++
++		if (IS_ERR_OR_NULL(dp) || !dp->ds || !dp->cpu_dp || !dp->cpu_dp->tag_ops ||
++		    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RTL9303_8021AD ||
++		    dp->ds->index >= 8 || dp->index >= 32)
++			return -ENODEV;
++		if (vid)
++			return -EOPNOTSUPP;
++		conduit = dsa_port_to_conduit(dp);
++		rx_vid = ppe_rtl9303_rx_vid(dp->ds->index, dp->index);
++		tx_vid = ppe_rtl9303_tx_vid(dp->ds->index, dp->index);
++	}
++
++	/* Safe under ppe->conf: never calls ppe_l2_unlock() here. */
++	guard(spinlock_bh)(&ppe->l2->lock);
++
++	for_each_ppe_port(ppe, port)
++		if (port->dev == conduit && !port->l2.br && !port->l2.lag)
++			break;
++	if (!port || port->id == PPE_PORT_CPU)
++		return -ENODEV;
++
++	for (i = 0; i < PPE_DSA_PORTS; i++) {
++		d = &ppe->l2->dsa[i];
++		if (d->dev == dev && d->conduit == port->id &&
++		    d->rx_vid == rx_vid)
++			goto found;
++		if (!d->dev && !free)
++			free = d;
++	}
++	if (!free)
++		return -ENOSPC;
++	if (ppe_res_used(ppe, PPE_RES_VSI) + ppe->l2->spare >=
++	    ppe->res[PPE_RES_VSI].count)
++		return -ENOSPC;
++	vsi = ppe_res_get(ppe, PPE_RES_VSI, 1, 1, "dsa");
++	if (vsi < 0)
++		return vsi;
++	rule = ppe_res_get(ppe, PPE_RES_XLT_PORT, 1, 1, "dsa");
++	if (rule < 0) {
++		ppe_res_put(ppe, PPE_RES_VSI, vsi, 1);
++		return rule;
++	}
++	*free = (struct ppe_dsa_port) {
++		.dev = dev,
++		.conduit = port->id,
++		.vsi = vsi,
++		.rule = rule,
++		.rx_vid = rx_vid,
++		.tx_vid = tx_vid,
++	};
++	d = free;
++	ppe_l2_dsa_apply(ppe);
++
++found:
++	*end = (struct ppe_l2_end) {
++		.port = port->id,
++		.ports = BIT(port->id),
++		.dst = port->id,
++		.vsi = d->vsi,
++		.s_vid = d->rx_vid,
++		.tx_s_vid = d->tx_vid,
++	};
++
++	return 0;
++}
++
++/**
++ * ppe_l2_dsa_leave() - release cascaded RTL9303 resources on unregister
++ * @ppe: the packet engine
++ * @dev: departing netdev
++ */
++void ppe_l2_dsa_leave(struct ppe *ppe, const struct net_device *dev)
++{
++	bool changed = false;
++	unsigned int i;
++
++	spin_lock_bh(&ppe->l2->lock);
++	for (i = 0; i < PPE_DSA_PORTS; i++) {
++		struct ppe_dsa_port *d = &ppe->l2->dsa[i];
++
++		if (d->dev != dev)
++			continue;
++		d->dev = NULL;
++		ppe_l2_dsa_apply(ppe);
++		ppe_rule_put(ppe, &d->rule);
++		ppe_tbl_clear(ppe, PPE_TBL_VSI, d->vsi);
++		ppe->l2->stale |= BIT(d->vsi);
++		d->vsi = PPE_VSI_ALONE;
++		changed = true;
++	}
++	if (changed)
++		ppe_l2_unlock(ppe);
++	else
++		spin_unlock_bh(&ppe->l2->lock);
+ }
+ 
+ /**
+@@ -1732,6 +1887,8 @@
+ 	spin_lock_init(&l2->lock);
+ 	INIT_LIST_HEAD(&l2->bridges);
+ 	INIT_LIST_HEAD(&l2->uppers);
++	for (i = 0; i < PPE_DSA_PORTS; i++)
++		l2->dsa[i].rule = -1;
+ 	l2->ppe = ppe;
+ 	l2->spare = PPE_VSI_SPARE;
+ 	ppe->l2 = l2;
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.h b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.h
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.h
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.h
+@@ -30,6 +30,7 @@
+ void ppe_flow_urge(struct ppe *ppe);
+ int ppe_flow_may(const struct ppe *ppe, const void *data, unsigned int len);
+ int ppe_flow_entered(const struct ppe *ppe, unsigned int idx, unsigned int port);
++int ppe_flow_entered_svid(const struct ppe *ppe, unsigned int idx, unsigned int port);
+ void ppe_flow_show(struct ppe *ppe, struct seq_file *s);
+ unsigned int ppe_flow_used(const struct ppe *ppe);
+ unsigned int ppe_flow_sessions(const struct ppe *ppe);
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.c
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_flow.c
+@@ -255,6 +255,7 @@
+ 	struct rhashtable table;
+ 	struct ppe_flow **slot;
+ 	u32 *entered;
++	u16 *entered_svid;
+ 	u16 *host_users;
+ 	struct ppe_may *may;
+ 	struct ppe_session sessions[PPE_SESSIONS];
+@@ -571,7 +572,9 @@
+ 		in = dev_get_by_index_rcu(net, ifindex);
+ 		if (!in || (ppe_l2_end(ppe, in, vid, &s->in) &&
+ 			    (s->from_pppoe ||
+-			     ppe_l2_lane_end(ppe, in, vid, &s->in))) ||
++			     ppe_l2_lane_end(ppe, in, vid, &s->in)) &&
++			    (s->from_pppoe ||
++			     ppe_l2_dsa_end(ppe, in, vid, &s->in))) ||
+ 		    !s->in.vsi ||
+ 		    (s->from_pppoe && !is_valid_ether_addr(s->sender)))
+ 			return PPE_REFUSE_IN;
+@@ -581,7 +584,8 @@
+ 		return PPE_REFUSE_OUT;
+ 	vid = s->tagged ? s->vid : 0;
+ 	if (ppe_l2_end(ppe, out, vid, &s->out) &&
+-	    (s->pppoe || ppe_l2_lane_end(ppe, out, vid, &s->out)))
++	    (s->pppoe || ppe_l2_lane_end(ppe, out, vid, &s->out)) &&
++	    (s->pppoe || ppe_l2_dsa_end(ppe, out, vid, &s->out)))
+ 		return PPE_REFUSE_OUT;
+ 
+ 	/* Nobody tells about the qdisc of a bond. By default it has none. */
+@@ -708,6 +712,8 @@
+ 	f->hop = (struct ppe_nexthop) {
+ 		.to_port = 1,
+ 		.port = s->out.dst,
++		.s_fmt = !!s->out.tx_s_vid,
++		.s_vid = s->out.tx_s_vid,
+ 		.c_fmt = s->tagged,
+ 		.c_vid = s->vid,
+ 		.mac = ether_addr_to_u64(s->eth.h_dest),
+@@ -972,11 +978,14 @@
+ 	u32 *entered = &ppe->flows->entered[idx], was = *entered;
+ 	u8 age = ppe_entered_now() - FIELD_GET(PPE_ENTERED_LEFT, was);
+ 
+-	if (was && FIELD_GET(PPE_ENTERED_VID, was) != in->tag &&
++	if (was && (FIELD_GET(PPE_ENTERED_VID, was) != in->tag ||
++		    READ_ONCE(ppe->flows->entered_svid[idx]) != in->s_vid) &&
+ 	    age < PPE_ENTERED_WAIT) {
+ 		WRITE_ONCE(*entered, 0);
+ 		msleep(PPE_ENTERED_WAIT * PPE_ENTERED_UNIT);
+ 	}
++	WRITE_ONCE(ppe->flows->entered_svid[idx], in->s_vid);
++	smp_wmb();
+ 	WRITE_ONCE(*entered, FIELD_PREP(PPE_ENTERED_VID, in->tag) |
+ 			     FIELD_PREP(PPE_ENTERED_PORTS, in->ports));
+ }
+@@ -1169,6 +1178,29 @@
+ 		return -ENOENT;
+ 
+ 	return FIELD_GET(PPE_ENTERED_VID, entered);
++}
++
++/**
++ * ppe_flow_entered_svid() - outer service tag a flow arrived with
++ * @ppe: the packet engine
++ * @idx: entry of the flow
++ * @port: where the frame came in
++ *
++ * Return: the S-tag VID, 0 for none, or -ENOENT if stale.
++ */
++int ppe_flow_entered_svid(const struct ppe *ppe, unsigned int idx,
++			  unsigned int port)
++{
++	u32 entered;
++
++	if (idx >= ppe->tbl[PPE_TBL_FLOW_FLAT].count)
++		return -ENOENT;
++	entered = READ_ONCE(ppe->flows->entered[idx]);
++	if (!(FIELD_GET(PPE_ENTERED_PORTS, entered) & BIT(port)))
++		return -ENOENT;
++	smp_rmb();
++
++	return READ_ONCE(ppe->flows->entered_svid[idx]);
+ }
+ 
+ /*
+@@ -1904,13 +1936,18 @@
+ 	flows->entered = devm_kcalloc(ppe->dev,
+ 				      ppe->tbl[PPE_TBL_FLOW_FLAT].count,
+ 				      sizeof(*flows->entered), GFP_KERNEL);
++	flows->entered_svid = devm_kcalloc(ppe->dev,
++					   ppe->tbl[PPE_TBL_FLOW_FLAT].count,
++					   sizeof(*flows->entered_svid),
++					   GFP_KERNEL);
+ 	flows->host_users = devm_kcalloc(ppe->dev,
+ 					 ppe->tbl[PPE_TBL_HOST_FLAT].count,
+ 					 sizeof(*flows->host_users),
+ 					 GFP_KERNEL);
+ 	flows->may = devm_kcalloc(ppe->dev, PPE_MAY_SLOTS, sizeof(*flows->may),
+ 				  GFP_KERNEL);
+-	if (!flows->slot || !flows->entered || !flows->host_users || !flows->may)
++	if (!flows->slot || !flows->entered || !flows->entered_svid ||
++	    !flows->host_users || !flows->may)
+ 		return -ENOMEM;
+ 
+ 	ret = rhashtable_init(&flows->table, &ppe_flow_params);
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c
+@@ -1278,6 +1278,9 @@
+ 			ppe_lag_change(netdev_priv(dev),
+ 				       lower->lower_state_info);
+ 		break;
++	case NETDEV_UNREGISTER:
++		ppe_l2_dsa_leave(l2->ppe, dev);
++		break;
+ 	}
+ 
+ 	return notifier_from_errno(ret);
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c
+@@ -14,6 +14,7 @@
+ #include <linux/ip.h>
+ #include <linux/ipv6.h>
+ #include <linux/prefetch.h>
++#include <linux/unaligned.h>
+ #include <net/gro.h>
+ #include <net/page_pool/helpers.h>
+ #include <net/xdp.h>
+@@ -226,6 +227,10 @@
+ static int ppe_rx_unroute(const struct ppe *ppe, unsigned int port,
+ 			  struct sk_buff *skb, u32 *w, u64 *status)
+ {
++	unsigned int idx = FIELD_GET(EDMA_RXPH_HASH, *w);
++	int svid = ppe_flow_entered_svid(ppe, idx, port);
++	int vid;
++
+ 	if (*w & EDMA_PH_STAG) {
+ 		memmove(skb->data + VLAN_HLEN, skb->data, 2 * ETH_ALEN);
+ 		__skb_pull(skb, VLAN_HLEN);
+@@ -234,7 +239,23 @@
+ 		*status = FIELD_PREP(EDMA_RX_TYPE, EDMA_RX_TYPE_NOT_IP);
+ 	}
+ 
+-	return ppe_flow_entered(ppe, FIELD_GET(EDMA_RXPH_HASH, *w), port);
++	vid = ppe_flow_entered(ppe, idx, port);
++	if (vid < 0 || svid < 0)
++		return -ENOENT;
++	if (svid) {
++		u8 *hdr;
++
++		if (unlikely(skb_headroom(skb) < VLAN_HLEN))
++			return -ENOMEM;
++		hdr = skb_push(skb, VLAN_HLEN);
++		memmove(hdr, hdr + VLAN_HLEN, 2 * ETH_ALEN);
++		put_unaligned_be32((u32)ETH_P_8021AD << 16 | svid,
++				   hdr + 2 * ETH_ALEN);
++		*w |= EDMA_PH_STAG;
++		*status = FIELD_PREP(EDMA_RX_TYPE, EDMA_RX_TYPE_NOT_IP);
++	}
++
++	return vid;
+ }
+ 
+ /*
+@@ -616,8 +637,11 @@
+ 			cons = (cons + 1) & mask;
+ 		}
+ 		for (i = 0; i < batch; i++) {
+-			if (!ppe_rx_lane(q, &f[i]))
++			if (!ppe_rx_lane(q, &f[i])) {
++				if (q->lane_count)
++					ppe_rx_lanes_flush(q);
+ 				ppe_rx_frame(q, &f[i]);
++			}
+ 		}
+ 		done += batch;
+ 		if (q->lane_count > ARRAY_SIZE(q->lane) - PPE_RX_BATCH)

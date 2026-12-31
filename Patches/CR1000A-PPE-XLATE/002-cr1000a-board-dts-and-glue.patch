@@ -1,0 +1,805 @@
+diff --git a/package/firmware/ipq-wifi/Makefile b/package/firmware/ipq-wifi/Makefile
+--- a/package/firmware/ipq-wifi/Makefile
++++ b/package/firmware/ipq-wifi/Makefile
+@@ -102,6 +102,7 @@
+ 	qihoo_360v6 \
+ 	qnap_301w \
+ 	redmi_ax6 \
++	verizon_cr1000a \
+ 	skspruce_wia3300-20 \
+ 	spectrum_sax1v1k \
+ 	tcl_linkhub-hh500v \
+@@ -331,6 +332,7 @@
+ $(eval $(call generate-ipq-wifi-package,qihoo_360v6,Qihoo 360V6))
+ $(eval $(call generate-ipq-wifi-package,qnap_301w,QNAP 301w))
+ $(eval $(call generate-ipq-wifi-package,redmi_ax6,Redmi AX6))
++$(eval $(call generate-ipq-wifi-package,verizon_cr1000a,Verizon CR1000A))
+ $(eval $(call generate-ipq-wifi-package,skspruce_wia3300-20,SKSpruce WIA3300-20))
+ $(eval $(call generate-ipq-wifi-package,spectrum_sax1v1k,Spectrum SAX1V1K))
+ $(eval $(call generate-ipq-wifi-package,tcl_linkhub-hh500v,TCL LINKHUB HH500V))
+diff --git a/target/linux/qualcommax/base-files/lib/upgrade/api-verizon.sh b/target/linux/qualcommax/base-files/lib/upgrade/api-verizon.sh
+new file mode 100755
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/qualcommax/base-files/lib/upgrade/api-verizon.sh
+@@ -0,0 +1,92 @@
++#!/bin/sh
++
++. /lib/functions.sh
++. /lib/upgrade/common.sh
++
++cr1000a_check_upgrade() {
++	local hlos rootfs kernel_size root_size hlos_blocks root_blocks
++	hlos=$(find_mmc_part '0:HLOS')
++	rootfs=$(find_mmc_part rootfs)
++	if [ ! -b "$hlos" ] || [ ! -b "$rootfs" ]; then
++		echo 'CR1000A: 0:HLOS or rootfs partition missing' >&2
++		return 1
++	fi
++	hlos_blocks=$(cat "/sys/class/block/${hlos##*/}/size")
++	root_blocks=$(cat "/sys/class/block/${rootfs##*/}/size")
++	# The APPSBL loads this many sectors at 0x44000000; bound the RAM read.
++	[ "$hlos_blocks" -gt 40960 ] && hlos_blocks=40960
++	tar tf "$1" sysupgrade-verizon_cr1000a/kernel >/dev/null 2>&1 &&
++		tar tf "$1" sysupgrade-verizon_cr1000a/root >/dev/null 2>&1 || {
++		echo 'CR1000A: kernel or root payload missing' >&2
++		return 1
++	}
++	kernel_size=$(tar xf "$1" sysupgrade-verizon_cr1000a/kernel -O | wc -c)
++	root_size=$(tar xf "$1" sysupgrade-verizon_cr1000a/root -O | wc -c)
++	if [ "$kernel_size" -eq 0 ] || [ "$root_size" -eq 0 ] ||
++		[ "$kernel_size" -gt "$((hlos_blocks * 512))" ] ||
++		[ "$root_size" -gt "$((root_blocks * 512))" ]; then
++		echo 'CR1000A: image exceeds 0:HLOS or rootfs partition' >&2
++		return 1
++	fi
++	return 0
++}
++
++cr1000a_check_image() {
++	cr1000a_check_upgrade "$1" || return 1
++	if [ "$(fw_printenv -n cr1000a_recovery 2>/dev/null)" = 1 ]; then
++		cr1000a-recovery verify || {
++			echo 'CR1000A: enabled recovery FIT is invalid; repair or disable recovery before upgrading' >&2
++			return 1
++		}
++	fi
++}
++
++cr1000a_setenv_if_changed() {
++	[ "$(fw_printenv -n "$1" 2>/dev/null)" = "$2" ] || fw_setenv "$1" "$2"
++}
++
++cr1000a_do_upgrade() {
++	local rootfs hlos hlos_start hlos_size recovery recovery_start recovery_size
++	local button_bootcmd='if run cr1000a_mesh_pressed; then run cr1000a_mesh_recovery; else if run set_custom_bootargs && run read_hlos_emmc && bootm 44000000; then true; else run boot_recovery; fi; fi'
++	local mesh_pressed='mw.l 0x0102a000 0xc3 1; itest.l *0x0102a004 == 0'
++	local mesh_recovery='echo Recovery selected. Release Mesh to continue.; while itest.l *0x0102a004 == 0; do sleep 1; done; run boot_recovery'
++	local command
++	cr1000a_check_upgrade "$1" || return 1
++	CI_KERNPART='0:HLOS'
++	CI_ROOTPART=rootfs
++	hlos=$(find_mmc_part "$CI_KERNPART")
++	rootfs=$(find_mmc_part "$CI_ROOTPART")
++	hlos_start=$(cat "/sys/class/block/${hlos##*/}/start")
++	hlos_size=$(cat "/sys/class/block/${hlos##*/}/size")
++	[ "$hlos_size" -gt 40960 ] && hlos_size=40960
++	if [ "$(fw_printenv -n cr1000a_recovery 2>/dev/null)" = 1 ]; then
++		recovery=$(find_mmc_part recovery)
++		if [ ! -b "$recovery" ]; then
++			echo 'CR1000A: enabled recovery partition is missing' >&2
++			return 1
++		fi
++		recovery_start=$(cat "/sys/class/block/${recovery##*/}/start")
++		recovery_size=$(cat "/sys/class/block/${recovery##*/}/size")
++		if [ "$recovery_size" -lt 40960 ]; then
++			echo 'CR1000A: recovery partition is smaller than 20 MiB' >&2
++			return 1
++		fi
++	fi
++	cr1000a_setenv_if_changed set_custom_bootargs "setenv bootargs console=ttyMSM0,115200n8 root=$rootfs rootwait fstools_ignore_partname=1" || return 1
++	cr1000a_setenv_if_changed read_hlos_emmc "mmc read 44000000 0x$(printf '%X' "$hlos_start") 0x$(printf '%X' "$hlos_size")" || return 1
++	cr1000a_setenv_if_changed setup_and_boot 'run set_custom_bootargs;run read_hlos_emmc; bootm 44000000' || return 1
++	if [ -n "$recovery_start" ]; then
++		cr1000a_setenv_if_changed boot_recovery "setenv bootargs console=ttyMSM0,115200n8; mmc read 44000000 0x$(printf '%X' "$recovery_start") 0xA000 && bootm 44000000" || return 1
++		cr1000a_setenv_if_changed cr1000a_mesh_pressed "$mesh_pressed" || return 1
++		cr1000a_setenv_if_changed cr1000a_mesh_recovery "$mesh_recovery" || return 1
++		cr1000a_setenv_if_changed bootcmd "$button_bootcmd" || return 1
++		for command in cr1000a_reset_pressed cr1000a_reset_recovery; do
++			if fw_printenv -n "$command" >/dev/null 2>&1; then
++				fw_setenv "$command" || return 1
++			fi
++		done
++	else
++		cr1000a_setenv_if_changed bootcmd 'run setup_and_boot' || return 1
++	fi
++	emmc_do_upgrade "$1"
++}
+diff --git a/target/linux/qualcommax/dts/ipq8072-cr1000a.dts b/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/qualcommax/dts/ipq8072-cr1000a.dts
+@@ -0,0 +1,553 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++/dts-v1/;
++
++#include "ipq8074.dtsi"
++#include "pmp8074.dtsi"
++#include "ipq8074-hk-cpu.dtsi"
++#include "ipq8074-ess.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/ {
++	model = "Verizon CR1000A";
++	compatible = "verizon,cr1000a", "qcom,ipq8074";
++
++	aliases {
++		label-mac-device = &swport5;
++		serial0 = &blsp1_uart5;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++		bootargs-append = " panic=10";
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		reset {
++			debounce-interval = <0x3c>;
++			gpios = <&tlmm 0x2c GPIO_ACTIVE_LOW>;
++			label = "reset";
++			linux,code = <KEY_RESTART>;
++		};
++
++		wps {
++			debounce-interval = <0x3c>;
++			gpios = <&tlmm 0x2a GPIO_ACTIVE_LOW>;
++			label = "wps";
++			linux,code = <KEY_WPS_BUTTON>;
++		};
++	};
++
++	reg_usb_0p9: regulator-usb-0p9 {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-0p9";
++		regulator-min-microvolt = <925000>;
++		regulator-max-microvolt = <925000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	reg_usb_1p8: regulator-usb-1p8 {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-1p8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	reg_usb_3p1: regulator-usb-3p1 {
++		compatible = "regulator-fixed";
++		regulator-name = "usb-3p1";
++		regulator-min-microvolt = <3075000>;
++		regulator-max-microvolt = <3075000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	thermal-zones {
++		wan-phy-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <0>;
++			thermal-sensors = <&aqr113c>;
++
++			trips {
++				wan-phy-hot {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++			};
++		};
++
++		lan1-phy-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <0>;
++			thermal-sensors = <&lan1_phy>;
++
++			trips {
++				lan1-phy-hot {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "hot";
++				};
++			};
++		};
++	};
++};
++
++&soc {
++	fan5646_vreg: fan5646-vreg {
++		compatible = "regulator-fixed";
++		regulator-name = "fan5646_vreg";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&tlmm 58 0>;
++		enable-active-high;
++		regulator-boot-on;
++		regulator-always-on;
++	};
++
++	fan5646 {
++		status = "okay";
++		compatible = "fsi,leds-fan5646";
++		linux-name = "white";
++		rgb-name = "rgb";
++		gpios = <&tlmm 0x1d 0x2>; /* COMM GPIO, GPIOF_DIR_OUT | GPIOF_INIT_HIGH */
++		full-current = <0>; /* Default current 5 mA */
++		tsleep = <7>;
++		fan5646-supply = <&fan5646_vreg>;
++	};
++};
++
++&blsp1_uart5 {
++	status = "okay";
++};
++
++&blsp1_i2c3 {
++	status = "okay";
++	pinctrl-0 = <&i2c_2_pins>;
++	pinctrl-names = "default";
++};
++
++&blsp1_spi1 {
++	/* The OEM DTS probes this slot, but the board returns no JEDEC ID. */
++	status = "disabled";
++
++	flash@0 {
++		compatible = "micron,n25q128a11", "jedec,spi-nor";
++		linux,modalias = "m25p80", "mx30uf2g18ac", "n25q128a11";
++		spi-max-frequency = <50000000>;
++		reg = <0>;
++	};
++};
++
++&blsp1_spi5 {
++	status = "okay";
++
++	pinctrl-0 = <&spi_4_pins>;
++	pinctrl-names = "default";
++
++	rtl9303: switch@0 {
++		compatible = "realtek,rtl9303-spi";
++		reg = <0>;
++		spi-max-frequency = <12000000>;
++		dsa,member = <1 0>;
++
++		mdio-controller {
++			compatible = "realtek,rtl9303-spi-mdio";
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			mdio-bus@0 {
++				reg = <0>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				lan2_phy: ethernet-phy@7 {
++					reg = <7>;
++
++					leds {
++						#address-cells = <1>;
++						#size-cells = <0>;
++
++						led@0 {
++							reg = <0>;
++							color = <LED_COLOR_ID_WHITE>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++
++						led@1 {
++							reg = <1>;
++							color = <LED_COLOR_ID_AMBER>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++					};
++				};
++			};
++
++			mdio-bus@1 {
++				reg = <1>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				lan3_phy: ethernet-phy@3 {
++					reg = <3>;
++
++					leds {
++						#address-cells = <1>;
++						#size-cells = <0>;
++
++						led@0 {
++							reg = <0>;
++							color = <LED_COLOR_ID_WHITE>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++
++						led@1 {
++							reg = <1>;
++							color = <LED_COLOR_ID_AMBER>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++					};
++				};
++			};
++
++			mdio-bus@2 {
++				reg = <2>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				lan1_phy: ethernet-phy@0 {
++					compatible = "ethernet-phy-ieee802.3-c45";
++					reg = <0>;
++					#thermal-sensor-cells = <0>;
++
++					leds {
++						#address-cells = <1>;
++						#size-cells = <0>;
++
++						led@0 {
++							reg = <0>;
++							color = <LED_COLOR_ID_WHITE>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++
++						led@1 {
++							reg = <1>;
++							color = <LED_COLOR_ID_AMBER>;
++							function = LED_FUNCTION_LAN;
++							linux,default-trigger = "netdev";
++						};
++					};
++				};
++			};
++		};
++
++		rtl9303_serdes_mdio: mdio-serdes {
++			compatible = "realtek,rtl9303-spi-serdes";
++		};
++
++		pcs {
++			compatible = "realtek,rtl9303-spi-pcs";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			mdio-parent-bus = <&rtl9303_serdes_mdio>;
++
++			rtl9303_sds3: serdes@3 {
++				reg = <3>;
++				#pcs-cells = <1>;
++			};
++
++			rtl9303_sds5: serdes@5 {
++				reg = <5>;
++				#pcs-cells = <1>;
++			};
++
++			rtl9303_sds6: serdes@6 {
++				reg = <6>;
++				#pcs-cells = <1>;
++			};
++
++			rtl9303_sds9: serdes@9 {
++				reg = <9>;
++				#pcs-cells = <1>;
++			};
++		};
++
++		ethernet-ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@8 {
++				reg = <8>;
++				label = "lan1";
++				phy-mode = "usxgmii";
++				managed = "in-band-status";
++				phy-handle = <&lan1_phy>;
++				pcs-handle = <&rtl9303_sds3 0>;
++			};
++
++			port@14 {
++				reg = <20>;
++				label = "lan2";
++				phy-mode = "2500base-x";
++				phy-handle = <&lan2_phy>;
++				pcs-handle = <&rtl9303_sds5 0>;
++			};
++
++			port@18 {
++				reg = <24>;
++				label = "lan3";
++				phy-mode = "2500base-x";
++				phy-handle = <&lan3_phy>;
++				pcs-handle = <&rtl9303_sds6 0>;
++			};
++
++			port@1b {
++				reg = <27>;
++				ethernet = <&swport5>;
++				phy-mode = "10gbase-r";
++				pcs-handle = <&rtl9303_sds9 0>;
++
++				fixed-link {
++					speed = <10000>;
++					full-duplex;
++				};
++			};
++		};
++	};
++};
++
++&tlmm {
++	mdio_pins: mdio-pins {
++		mdc {
++			pins = "gpio68";
++			function = "mdc";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++
++		mdio {
++			pins = "gpio69";
++			function = "mdio";
++			drive-strength = <8>;
++			bias-pull-up;
++		};
++	};
++
++	i2c_2_pins: i2c-2-pins {
++		pins = "gpio46", "gpio47";
++		function = "blsp2_i2c";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	spi_4_pins: spi-4-pins {
++		pins = "gpio5", "gpio6", "gpio7", "gpio8";
++		function = "blsp4_spi0";
++		drive-strength = <8>;
++		bias-disable;
++	};
++};
++
++&mdio {
++	status = "okay";
++
++	pinctrl-0 = <&mdio_pins>;
++	pinctrl-names = "default";
++	reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
++
++	aqr113c: ethernet-phy@8 {
++		compatible = "ethernet-phy-ieee802.3-c45";
++		reg = <0x08>;
++		#thermal-sensor-cells = <0>;
++
++		leds {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			led@0 {
++				reg = <0>;
++				color = <LED_COLOR_ID_WHITE>;
++				function = LED_FUNCTION_WAN;
++				linux,default-trigger = "netdev";
++			};
++
++			led@1 {
++				reg = <1>;
++				color = <LED_COLOR_ID_AMBER>;
++				function = LED_FUNCTION_WAN;
++				linux,default-trigger = "netdev";
++			};
++		};
++	};
++
++	mxl3711: ethernet-phy@f {
++		reg = <0x0f>;
++	};
++};
++
++&uniphy1 {
++	status = "okay";
++};
++
++&uniphy2 {
++	status = "okay";
++};
++
++&switch {
++	status = "okay";
++};
++
++&swport5 {
++	status = "okay";
++	label = "lan-cpu";
++	nvmem-cells = <&base_mac 1>;
++	nvmem-cell-names = "mac-address";
++	phy-mode = "10gbase-r";
++	pcs-handle = <&uniphy1 0>;
++
++	fixed-link {
++		speed = <10000>;
++		full-duplex;
++	};
++};
++
++&swport6 {
++	status = "okay";
++	label = "wan";
++	nvmem-cells = <&base_mac 0>;
++	nvmem-cell-names = "mac-address";
++	phy-handle = <&aqr113c>;
++	phy-mode = "usxgmii";
++	managed = "in-band-status";
++	pcs-handle = <&uniphy2 0>;
++};
++
++&wifi {
++	status = "okay";
++	qcom,ath11k-calibration-variant = "Verizon-CR1000A";
++};
++
++&pcie_qmp0 {
++	status = "okay";
++};
++
++&pcie_qmp1 {
++	status = "disabled";
++};
++
++&pcie0 {
++	status = "okay";
++	num-lanes = <1>;
++	perst-gpios = <&tlmm 61 GPIO_ACTIVE_LOW>;
++
++	pcie@0 {
++		wifi@0,0 {
++			status = "okay";
++			compatible = "pci17cb,1104";
++			qcom,ath11k-calibration-variant = "Verizon-CR1000A";
++			reg = <0x00010000 0 0 0 0>;
++		};
++	};
++};
++
++&pcie1 {
++	/* The unused 10000000 host has no endpoint on this board. */
++	status = "disabled";
++};
++
++&crypto {
++	status = "disabled";
++};
++
++&cryptobam {
++	status = "disabled";
++};
++
++&prng {
++	status = "okay";
++};
++
++&qpic_bam {
++	status = "disabled";
++};
++
++&ssphy_0 {
++	status = "okay";
++	vdda-phy-supply = <&reg_usb_0p9>;
++	vdda-pll-supply = <&reg_usb_1p8>;
++};
++
++&ssphy_1 {
++	status = "okay";
++	vdda-phy-supply = <&reg_usb_0p9>;
++	vdda-pll-supply = <&reg_usb_1p8>;
++};
++
++&qusb_phy_0 {
++	status = "okay";
++	vdd-supply = <&reg_usb_0p9>;
++	vdda-pll-supply = <&reg_usb_1p8>;
++	vdda-phy-dpdm-supply = <&reg_usb_3p1>;
++};
++
++&qusb_phy_1 {
++	status = "okay";
++	vdd-supply = <&reg_usb_0p9>;
++	vdda-pll-supply = <&reg_usb_1p8>;
++	vdda-phy-dpdm-supply = <&reg_usb_3p1>;
++};
++
++&usb_0 {
++	dr_mode = "host";
++	status = "okay";
++};
++
++&usb_1 {
++	dr_mode = "host";
++	status = "okay";
++};
++
++&sdhc_1 {
++	status = "okay";
++	vqmmc-supply = <&l11>;
++	non-removable;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	card@0 {
++		compatible = "mmc-card";
++		reg = <0>;
++
++		block {
++			compatible = "block-device";
++
++			partitions {
++				block-partition-appsblenv {
++					partname = "0:APPSBLENV";
++
++					nvmem-layout {
++						compatible = "u-boot,env";
++
++						base_mac: baseMAC {
++							compatible = "mac-base";
++							#nvmem-cell-cells = <1>;
++						};
++					};
++				};
++			};
++		};
++	};
++};
+diff --git a/target/linux/qualcommax/image/ipq807x.mk b/target/linux/qualcommax/image/ipq807x.mk
+--- a/target/linux/qualcommax/image/ipq807x.mk
++++ b/target/linux/qualcommax/image/ipq807x.mk
+@@ -675,3 +675,18 @@
+ 	ZYXEL_MODEL_ID := 5ce1
+ endef
+ TARGET_DEVICES += zyxel_nwa210ax
++
++define Device/verizon_cr1000a
++	$(call Device/FitImage)
++	$(call Device/EmmcImage)
++	# The OEM bootloader reads at most 20 MiB for either FIT image.
++	KERNEL_SIZE := 20480k
++	KERNEL_INITRAMFS = $$(KERNEL) | check-size $$(KERNEL_SIZE)
++	DEVICE_VENDOR := Verizon
++	DEVICE_MODEL := CR1000A
++	SOC := ipq8072
++	DEVICE_DTS_CONFIG := config@verizon_cr1000a
++	DEVICE_PACKAGES := ipq-wifi-verizon_cr1000a ath11k-firmware-qcn9074 \
++		kmod-dsa-rtl9303-spi cr1000a-recovery
++endef
++TARGET_DEVICES += verizon_cr1000a
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/01_leds b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/01_leds
+--- a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/01_leds
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/01_leds
+@@ -21,6 +21,16 @@
+ spectrum,sax1v1k)
+ 	ucidef_set_led_netdev "wan-port-link-green" "WAN-PORT-LINK-GREEN" "90000.mdio-1:1c:green:wan" "wan" "link_2500"
+ 	ucidef_set_led_netdev "wan-port-link-yellow" "WAN-PORT-LINK-YELLOW" "90000.mdio-1:1c:yellow:wan" "wan" "tx rx link_10 link_100 link_1000"
++	;;
++verizon,cr1000a)
++	ucidef_set_led_netdev "cr1000a_wan_white" "wan (1G and faster)" "90000.mdio-1:08:white:wan" "wan" "link_1000 link_2500 link_5000 link_10000 tx rx"
++	ucidef_set_led_netdev "cr1000a_wan_amber" "wan (10/100M)" "90000.mdio-1:08:amber:wan" "wan" "link_100 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan1_white" "lan1 (1G and faster)" "78b9000.spi:switch@0:mdio-controller-2:00:white:lan" "lan1" "link_1000 link_2500 link_5000 link_10000 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan1_amber" "lan1 (10/100M)" "78b9000.spi:switch@0:mdio-controller-2:00:amber:lan" "lan1" "link_100 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan2_white" "lan2 (1G and faster)" "78b9000.spi:switch@0:mdio-controller-0:07:white:lan" "lan2" "link_1000 link_2500 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan2_amber" "lan2 (10/100M)" "78b9000.spi:switch@0:mdio-controller-0:07:amber:lan" "lan2" "link_100 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan3_white" "lan3 (1G and faster)" "78b9000.spi:switch@0:mdio-controller-1:03:white:lan" "lan3" "link_1000 link_2500 tx rx"
++	ucidef_set_led_netdev "cr1000a_lan3_amber" "lan3 (10/100M)" "78b9000.spi:switch@0:mdio-controller-1:03:amber:lan" "lan3" "link_100 tx rx"
+ 	;;
+ edgecore,eap102)
+ 	ucidef_set_led_netdev "wan" "WAN" "green:wanpoe" "wan"
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
+--- a/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/board.d/02_network
+@@ -45,6 +45,7 @@
+ 	prpl,haze|\
+ 	redmi,ax6|\
+ 	spectrum,sax1v1k|\
++	verizon,cr1000a|\
+ 	xiaomi,ax3600)
+ 		ucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"
+ 		;;
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/firmware/11-ath11k-caldata b/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+--- a/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/firmware/11-ath11k-caldata
+@@ -96,7 +96,8 @@
+ 		ath11k_set_macflag
+ 		;;
+ 	prpl,haze|\
+-	spectrum,sax1v1k)
++	spectrum,sax1v1k|\
++	verizon,cr1000a)
+ 		caldata_extract_mmc "0:ART" 0x1000 0x20000
+ 		;;
+ 	tcl,linkhub-hh500v)
+@@ -161,6 +162,11 @@
+ 	prpl,haze)
+ 		caldata_extract_mmc "0:ART" 0x26800 0x20000
+ 		;;
++	verizon,cr1000a)
++		# ART ends at 0x40000. The OEM pads this radio's 0x19800-byte
++		# calibration record to the 0x20000-byte QCN9074 transfer size.
++		caldata_extract_mmc "0:ART" 0x26800 0x19800
++		;;
+ 	xiaomi,ax9000)
+ 		caldata_extract "0:art" 0x26800 0x20000
+ 		;;
+diff --git a/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac b/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
+--- a/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
++++ b/target/linux/qualcommax/ipq807x/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
+@@ -23,4 +23,10 @@
+ 		[ "$PHYNBR" = "0" ] && macaddr_add $(get_mac_label) 2 > /sys${DEVPATH}/macaddress
+ 		[ "$PHYNBR" = "1" ] && macaddr_add $(get_mac_label) 3 > /sys${DEVPATH}/macaddress
+ 		;;
++	verizon,cr1000a)
++		label_mac=$(get_mac_label)
++		[ "$PHYNBR" = "0" ] && macaddr_add $label_mac 1 > /sys${DEVPATH}/macaddress
++		[ "$PHYNBR" = "1" ] && macaddr_add $label_mac 2 > /sys${DEVPATH}/macaddress
++		[ "$PHYNBR" = "2" ] && macaddr_add $label_mac 3 > /sys${DEVPATH}/macaddress
++		;;
+ esac
+diff --git a/target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh b/target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh
+--- a/target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh
++++ b/target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh
+@@ -56,6 +56,15 @@
+ 		oem_ubivol=$(nand_find_volume "$ubidev" "$oem_volume_name")
+ 		[ "$oem_ubivol" ] && ubirmvol "/dev/$ubidev" --name="$oem_volume_name"
+ 	fi
++}
++
++platform_check_image() {
++	case "$(board_name)" in
++	verizon,cr1000a)
++		cr1000a_check_image "$1" || return 1
++		;;
++	esac
++	return 0
+ }
+ 
+ tplink_get_boot_part() {
+@@ -272,6 +281,9 @@
+ 		CI_DATAPART="rootfs_data"
+ 		emmc_do_upgrade "$1"
+ 		;;
++	verizon,cr1000a)
++		cr1000a_do_upgrade "$1"
++		;;
+ 	tcl,linkhub-hh500v)
+ 		tcl_upgrade_prepare
+ 		nand_do_upgrade "$1"
+@@ -335,6 +347,7 @@
+ 	prpl,haze|\
+ 	qnap,301w|\
+ 	spectrum,sax1v1k|\
++	verizon,cr1000a|\
+ 	zyxel,nbg7815)
+ 		emmc_copy_config
+ 		;;

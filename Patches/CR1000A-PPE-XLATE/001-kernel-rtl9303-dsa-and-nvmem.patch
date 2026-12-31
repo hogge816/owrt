@@ -1,0 +1,350 @@
+diff --git a/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch b/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/hack-6.18/753-net-dsa-add-rtl9303-8021ad-tag-driver.patch
+@@ -0,0 +1,133 @@
++From: ViKing <viking.yfy@qq.com>
++Subject: [PATCH] net: dsa: add service tags for external RTL9303 switches
++
++Rebased onto openwrt-ppe-nss (DSA_TAG_PROTO_QCA_ETYPE uses 35,
++so assign DSA_TAG_PROTO_RTL9303_8021AD_VALUE = 36).
++
++Signed-off-by: ViKing <viking.yfy@qq.com>
++---
++--- a/include/net/dsa.h
+++++ b/include/net/dsa.h
++@@ -61,6 +61,7 @@
++ #define DSA_TAG_PROTO_YT922X_VALUE		33
++ #define DSA_TAG_PROTO_YT922X_4B_VALUE		34
++ #define DSA_TAG_PROTO_QCA_ETYPE_VALUE		35
+++#define DSA_TAG_PROTO_RTL9303_8021AD_VALUE	36
++ 
++ enum dsa_tag_protocol {
++ 	DSA_TAG_PROTO_NONE		= DSA_TAG_PROTO_NONE_VALUE,
++@@ -99,6 +100,7 @@
++ 	DSA_TAG_PROTO_YT922X		= DSA_TAG_PROTO_YT922X_VALUE,
++ 	DSA_TAG_PROTO_YT922X_4B		= DSA_TAG_PROTO_YT922X_4B_VALUE,
++ 	DSA_TAG_PROTO_QCA_ETYPE		= DSA_TAG_PROTO_QCA_ETYPE_VALUE,
+++	DSA_TAG_PROTO_RTL9303_8021AD	= DSA_TAG_PROTO_RTL9303_8021AD_VALUE,
++ };
++ 
++ struct dsa_switch;
++--- a/net/dsa/Kconfig
+++++ b/net/dsa/Kconfig
++@@ -192,6 +192,12 @@
++ 	  Say Y or M if you want to enable support for tagging frames at
++ 	  with a trailed. e.g. Marvell 88E6060.
++ 
+++config NET_DSA_TAG_RTL9303_8021AD
+++	tristate "Tag driver for external Realtek RTL9303 switches"
+++	help
+++	  Encode the switch and five-bit port number in a private outer
+++	  service VLAN, preserving customer VLAN tags.
+++
++ config NET_DSA_TAG_VSC73XX_8021Q
++ 	tristate "Tag driver for Microchip/Vitesse VSC73xx family of switches, using VLAN"
++ 	help
++--- a/net/dsa/Makefile
+++++ b/net/dsa/Makefile
++@@ -36,6 +36,7 @@
++ obj-$(CONFIG_NET_DSA_TAG_QCA) += tag_qca.o
++ obj-$(CONFIG_NET_DSA_TAG_RTL4_A) += tag_rtl4_a.o
++ obj-$(CONFIG_NET_DSA_TAG_RTL8_4) += tag_rtl8_4.o
+++obj-$(CONFIG_NET_DSA_TAG_RTL9303_8021AD) += tag_rtl9303_8021ad.o
++ obj-$(CONFIG_NET_DSA_TAG_RZN1_A5PSW) += tag_rzn1_a5psw.o
++ obj-$(CONFIG_NET_DSA_TAG_SJA1105) += tag_sja1105.o
++ obj-$(CONFIG_NET_DSA_TAG_TRAILER) += tag_trailer.o
++--- /dev/null
+++++ b/net/dsa/tag_rtl9303_8021ad.c
++@@ -0,0 +1,79 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++#include <linux/if_vlan.h>
+++
+++#include "tag.h"
+++
+++#define RTL9303_VID_BASE 0xe00
+++#define RTL9303_VID_MASK 0xf00
+++#define RTL9303_TX_VID_BASE 0xf00
+++
+++static struct sk_buff *rtl9303_xmit(struct sk_buff *skb, struct net_device *dev)
+++{
+++	struct dsa_port *dp = dsa_user_to_port(dev);
+++	u16 vid = RTL9303_TX_VID_BASE | (dp->ds->index << 5) | dp->index;
+++	u16 tci = ((skb->priority & 7) << VLAN_PRIO_SHIFT) | vid;
+++
+++	/* Materialize any customer offload tag before prepending our S-tag. */
+++	if (skb_vlan_tag_present(skb)) {
+++		if (__vlan_insert_tag(skb, skb->vlan_proto, skb_vlan_tag_get(skb)))
+++			return NULL;
+++		skb->protocol = skb->vlan_proto;
+++		__vlan_hwaccel_clear_tag(skb);
+++	}
+++	/* DSA frees the skb on error; the inserting helpers must not free it. */
+++	if (__vlan_insert_tag(skb, htons(ETH_P_8021AD), tci))
+++		return NULL;
+++	return skb;
+++}
+++
+++static struct sk_buff *rtl9303_rcv(struct sk_buff *skb, struct net_device *dev)
+++{
+++	bool hw_vlan = skb_vlan_tag_present(skb);
+++	__be16 proto = hw_vlan ? skb->vlan_proto : eth_hdr(skb)->h_proto;
+++	u16 tci, vid;
+++	int err;
+++
+++	if (proto != htons(ETH_P_8021AD))
+++		return NULL;
+++	if (hw_vlan) {
+++		tci = skb_vlan_tag_get(skb);
+++		__vlan_hwaccel_clear_tag(skb);
+++	} else {
+++		if (!pskb_may_pull(skb, VLAN_HLEN))
+++			return NULL;
+++		skb_push_rcsum(skb, ETH_HLEN);
+++		err = __skb_vlan_pop(skb, &tci);
+++		skb_pull_rcsum(skb, ETH_HLEN);
+++		if (err)
+++			return NULL;
+++	}
+++	vid = tci & VLAN_VID_MASK;
+++	if ((vid & RTL9303_VID_MASK) != RTL9303_VID_BASE)
+++		return NULL;
+++	skb->dev = dsa_conduit_find_user(dev, (vid >> 5) & 7, vid & 31);
+++	if (!skb->dev)
+++		return NULL;
+++	skb->priority = (tci & VLAN_PRIO_MASK) >> VLAN_PRIO_SHIFT;
+++	/* Multicast is delivered only to Linux for bridge snooping. Unicast
+++	 * and broadcast have already been forwarded to eligible bridge peers.
+++	 * DSA leaves dp->bridge unset when bridge_join requests fallback.
+++	 */
+++	if (!is_multicast_ether_addr(eth_hdr(skb)->h_dest) ||
+++	    is_broadcast_ether_addr(eth_hdr(skb)->h_dest))
+++		dsa_default_offload_fwd_mark(skb);
+++	return skb;
+++}
+++
+++static const struct dsa_device_ops rtl9303_tag_ops = {
+++	.name = "rtl9303-8021ad",
+++	.proto = DSA_TAG_PROTO_RTL9303_8021AD,
+++	.xmit = rtl9303_xmit,
+++	.rcv = rtl9303_rcv,
+++	.needed_headroom = VLAN_HLEN,
+++	.promisc_on_conduit = true,
+++};
+++module_dsa_tag_driver(rtl9303_tag_ops);
+++
+++MODULE_LICENSE("GPL");
+++MODULE_DESCRIPTION("RTL9303 external CPU service VLAN tags");
+++MODULE_ALIAS_DSA_TAG_DRIVER(DSA_TAG_PROTO_RTL9303_8021AD, "rtl9303-8021ad");
+diff --git a/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch b/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/hack-6.18/758-net-dsa-expose-symmetric-conduit-vlan.patch
+@@ -0,0 +1,21 @@
++From: ViKing <viking.yfy@qq.com>
++Subject: [PATCH] net: dsa: expose a bidirectional conduit VLAN
++
++Signed-off-by: ViKing <viking.yfy@qq.com>
++---
++--- a/include/net/dsa.h
+++++ b/include/net/dsa.h
++@@ -873,6 +873,13 @@
++ 	 */
++ 	int	(*connect_tag_protocol)(struct dsa_switch *ds,
++ 					enum dsa_tag_protocol proto);
+++
+++	/* A private VLAN that identifies @port in both directions on its
+++	 * conduit. Hardware may use it to transmit to this port only. The
+++	 * callback can be called under RCU and must not sleep.
+++	 */
+++	int	(*port_get_symmetric_vlan)(struct dsa_switch *ds, int port,
+++					   __be16 *proto, u16 *vid);
++ 
++ 	int	(*port_change_conduit)(struct dsa_switch *ds, int port,
++ 				       struct net_device *conduit,
+diff --git a/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch b/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/hack-6.18/759-net-dsa-rtl9303-track-port-forwarding-offload.patch
+@@ -0,0 +1,62 @@
++From: ViKing <viking.yfy@qq.com>
++Date: Thu, 10 Dec 2026 19:58:00 +0800
++Subject: [PATCH] net: dsa: mark RTL9303 frames only when the port offloads forwarding
++
++Allow the switch to keep a DSA bridge attachment while using host
++forwarding for a VLAN domain it cannot represent on the chip. Mark frames
++according to the forwarding state published by the switch driver.
++
++Signed-off-by: ViKing <viking.yfy@qq.com>
++
++---
++--- /dev/null
+++++ b/include/linux/dsa/rtl9303.h
++@@ -0,0 +1,11 @@
+++/* SPDX-License-Identifier: GPL-2.0-only */
+++#ifndef _LINUX_DSA_RTL9303_H
+++#define _LINUX_DSA_RTL9303_H
+++
+++#include <linux/types.h>
+++
+++struct rtl9303_tag_data {
+++	u32 fwd_mask;
+++};
+++
+++#endif
++--- a/net/dsa/tag_rtl9303_8021ad.c
+++++ b/net/dsa/tag_rtl9303_8021ad.c
++@@ -1,4 +1,5 @@
++ // SPDX-License-Identifier: GPL-2.0-only
+++#include <linux/dsa/rtl9303.h>
++ #include <linux/if_vlan.h>
++ 
++ #include "tag.h"
++@@ -28,6 +29,8 @@ static struct sk_buff *rtl9303_xmit(stru
++ 
++ static struct sk_buff *rtl9303_rcv(struct sk_buff *skb, struct net_device *dev)
++ {
+++	const struct rtl9303_tag_data *data;
+++	struct dsa_port *dp;
++ 	bool hw_vlan = skb_vlan_tag_present(skb);
++ 	__be16 proto = hw_vlan ? skb->vlan_proto : eth_hdr(skb)->h_proto;
++ 	u16 tci, vid;
++@@ -54,13 +57,12 @@ static struct sk_buff *rtl9303_rcv(struc
++ 	if (!skb->dev)
++ 		return NULL;
++ 	skb->priority = (tci & VLAN_PRIO_MASK) >> VLAN_PRIO_SHIFT;
++-	/* Multicast is delivered only to Linux for bridge snooping. Unicast
++-	 * and broadcast have already been forwarded to eligible bridge peers.
++-	 * DSA leaves dp->bridge unset when bridge_join requests fallback.
++-	 */
++-	if (!is_multicast_ether_addr(eth_hdr(skb)->h_dest) ||
++-	    is_broadcast_ether_addr(eth_hdr(skb)->h_dest))
++-		dsa_default_offload_fwd_mark(skb);
+++	dp = dsa_user_to_port(skb->dev);
+++	data = dp->ds->tagger_data;
+++	/* Software-only domains must still be replicated by the bridge. */
+++	skb->offload_fwd_mark = data && (READ_ONCE(data->fwd_mask) & BIT(dp->index)) &&
+++			       (!is_multicast_ether_addr(eth_hdr(skb)->h_dest) ||
+++				is_broadcast_ether_addr(eth_hdr(skb)->h_dest));
++ 	return skb;
++ }
++ 
+diff --git a/target/linux/generic/pending-6.18/809-03-nvmem-layouts-u-boot-env-decode-mac-base.patch b/target/linux/generic/pending-6.18/809-03-nvmem-layouts-u-boot-env-decode-mac-base.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/pending-6.18/809-03-nvmem-layouts-u-boot-env-decode-mac-base.patch
+@@ -0,0 +1,43 @@
++From: ViKing <viking.yfy@qq.com>
++Subject: [PATCH] nvmem: u-boot-env: decode opt-in ASCII mac-base cells
++
++Rebased onto openwrt-ppe-nss (after 805-04 RADIOADDR post-processor).
++
++Signed-off-by: ViKing <viking.yfy@qq.com>
++---
++--- a/Documentation/devicetree/bindings/nvmem/layouts/u-boot,env.yaml
+++++ b/Documentation/devicetree/bindings/nvmem/layouts/u-boot,env.yaml
++@@ -61,6 +61,20 @@
++       "#nvmem-cell-cells":
++         description: The first argument is a MAC address offset.
++         const: 1
+++
+++patternProperties:
+++  "^(?!(?:compatible|reg|bootcmd|env-size|ethaddr)$)[A-Za-z][A-Za-z0-9_]*$":
+++    type: object
+++    description: A U-Boot variable containing an ASCII base MAC address.
+++    properties:
+++      compatible:
+++        const: mac-base
+++      "#nvmem-cell-cells":
+++        const: 1
+++    required:
+++      - compatible
+++      - "#nvmem-cell-cells"
+++    additionalProperties: false
++ 
++ allOf:
++   - if:
++--- a/drivers/nvmem/layouts/u-boot-env.c
+++++ b/drivers/nvmem/layouts/u-boot-env.c
++@@ -123,6 +123,10 @@
++ 			info.bytes = ETH_ALEN;
++ 			info.read_post_process = u_boot_env_read_post_process_ethaddr;
++ 		}
+++
+++		/* Other ASCII MAC variables can opt in through mac-base. */
+++		if (!info.read_post_process)
+++			nvmem_layout_parse_mac_base(&info);
++ 
++ 		nvmem_add_one_cell(nvmem, &info);
++ 	}
+diff --git a/target/linux/generic/pending-6.18/809-04-nvmem-layouts-reject-invalid-mac-base-addresses.patch b/target/linux/generic/pending-6.18/809-04-nvmem-layouts-reject-invalid-mac-base-addresses.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/pending-6.18/809-04-nvmem-layouts-reject-invalid-mac-base-addresses.patch
+@@ -0,0 +1,61 @@
++From: OpenWrt community <openwrt-devel@lists.openwrt.org>
++Subject: [PATCH] nvmem: layouts: reject invalid MAC bases before adding an index
++
++An erased all-FF MAC base can wrap into a syntactically valid all-zero
++prefix after adding an index. Reject invalid bases before arithmetic
++for raw, hexadecimal and colon-separated cells, and validate the result
++too. Consumers can then use their existing invalid-address fallback.
++
++Original author was not recorded in the imported patch.
++[viking.yfy@qq.com: complete imported patch metadata]
++Signed-off-by: ViKing <viking.yfy@qq.com>
++---
++--- a/drivers/nvmem/layouts.c
+++++ b/drivers/nvmem/layouts.c
++@@ -30,10 +30,13 @@ static int nvmem_mac_base_raw_read(void
++ 	if (WARN_ON(bytes != ETH_ALEN))
++ 		return -EINVAL;
++ 
+++	if (!is_valid_ether_addr(buf))
+++		return -EINVAL;
+++
++ 	if (index)
++ 		eth_addr_add(buf, index);
++ 
++-	return 0;
+++	return is_valid_ether_addr(buf) ? 0 : -EINVAL;
++ }
++ 
++ static int nvmem_mac_base_ascii_read(void *context, const char *id, int index, unsigned int offset,
++@@ -47,9 +50,15 @@ static int nvmem_mac_base_ascii_read(voi
++ 	if (!mac_pton(buf, mac))
++ 		return -EINVAL;
++ 
+++	if (!is_valid_ether_addr(mac))
+++		return -EINVAL;
+++
++ 	if (index)
++ 		eth_addr_add(mac, index);
++ 
+++	if (!is_valid_ether_addr(mac))
+++		return -EINVAL;
+++
++ 	ether_addr_copy(buf, mac);
++ 
++ 	return 0;
++@@ -72,9 +81,15 @@ static int nvmem_mac_base_hex_read(void
++ 		mac[i] = (hex_to_bin(hexstr[i * 2]) << 4) | hex_to_bin(hexstr[i * 2 + 1]);
++ 	}
++ 
+++	if (!is_valid_ether_addr(mac))
+++		return -EINVAL;
+++
++ 	if (index)
++ 		eth_addr_add(mac, index);
++ 
+++	if (!is_valid_ether_addr(mac))
+++		return -EINVAL;
+++
++ 	ether_addr_copy(buf, mac);
++ 
++ 	return 0;

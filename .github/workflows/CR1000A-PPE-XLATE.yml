@@ -1,0 +1,154 @@
+name: CR1000A-PPE-XLATE
+
+on:
+  workflow_dispatch:
+    inputs:
+      TEST:
+        description: Resolve and check the ppe-xlate device config without building firmware.
+        type: boolean
+        default: false
+      MOCA:
+        description: Include MoCA 2.5 driver, firmware, and DTB.
+        type: boolean
+        default: false
+      SOURCE_REV:
+        description: Optional openwrt-ppe-nss commit SHA; defaults to verified PR #28166 head.
+        type: string
+        required: false
+        default: 'b7da1285af89c7a4f7d7938a35a5ebb999888646'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  ppe-xlate:
+    name: cr1000a-ppe-xlate (artifact only)
+    runs-on: ubuntu-24.04
+    env:
+      WRT_REPO: https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git
+      WRT_BRANCH: ppe-xlate-pr
+      WRT_SOURCE_REV: ${{ inputs.SOURCE_REV }}
+      WRT_SSID: CR1000A-PPE-TEST
+      WRT_WORD: '12345678'
+      WRT_IP: 192.168.10.1
+      WRT_NAME: CR1000A-PPE
+      WRT_TEST: ${{ inputs.TEST || false }}
+      WRT_MOCA: ${{ inputs.MOCA || false }}
+    steps:
+      - name: Checkout owrt
+        uses: actions/checkout@main
+
+      - name: Initialize Build Environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt -yqq purge firefox
+          for f in /etc/apt/sources.list.d/*; do
+            if [ -f "$f" ] && sudo grep -q 'packages\.microsoft\.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
+          sudo -E apt -yqq update
+          sudo -E apt -yqq install dos2unix libfuse-dev squashfs-tools device-tree-compiler u-boot-tools
+          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+          sudo mkdir -p /mnt/build_wrt
+          sudo chown "$USER:$USER" /mnt/build_wrt
+          sudo ln -s /mnt/build_wrt "$GITHUB_WORKSPACE/wrt"
+
+      - name: Clone openwrt-ppe-nss
+        run: |
+          if [[ -n "$WRT_SOURCE_REV" ]]; then
+            [[ "$WRT_SOURCE_REV" =~ ^[0-9a-f]{40}$ ]]
+            git -C ./wrt init -q
+            git -C ./wrt fetch --depth=1 "$WRT_REPO" "$WRT_SOURCE_REV"
+            git -C ./wrt checkout --detach FETCH_HEAD
+          else
+            git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" ./wrt/
+          fi
+          WRT_HASH=$(git -C ./wrt rev-parse HEAD)
+          echo "WRT_HASH=$WRT_HASH" >> "$GITHUB_ENV"
+          echo "WRT_CACHE_PREFIX=wrt-ppe-xlate-ipq807x-cr1000a" >> "$GITHUB_ENV"
+          echo "WRT_CACHE_KEY=wrt-ppe-xlate-ipq807x-cr1000a-$WRT_HASH" >> "$GITHUB_ENV"
+
+      - name: Apply CR1000A PPE-XLATE patches and assets
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" apply ./wrt
+
+      - name: Apply optional MoCA packages
+        if: ${{ inputs.MOCA }}
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" moca ./wrt
+
+      - name: Restore Build Cache
+        id: cache-restore
+        if: ${{ !inputs.TEST }}
+        uses: actions/cache/restore@main
+        with:
+          key: ${{ env.WRT_CACHE_KEY }}
+          restore-keys: ${{ env.WRT_CACHE_PREFIX }}-
+          path: |
+            ./wrt/.ccache
+            ./wrt/staging_dir/host*
+            ./wrt/staging_dir/tool*
+
+      - name: Prepare Restored Build Cache
+        if: ${{ !inputs.TEST && steps.cache-restore.outputs.cache-matched-key != '' }}
+        run: |
+          find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
+            find "$DIR" -type f -exec touch {} +
+          done
+          mkdir -p ./wrt/tmp
+          echo "1" > ./wrt/tmp/.build
+
+      - name: Update Feeds
+        run: |
+          cd ./wrt/
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure CR1000A PPE-XLATE
+        run: |
+          cd ./wrt/
+          cp "$GITHUB_WORKSPACE/Config/CR1000A-PPE-XLATE-WIFI-YES.txt" .config
+          if [[ "$WRT_MOCA" == true ]]; then
+            cat "$GITHUB_WORKSPACE/Config/CR1000A-6.18-MOCA.txt" >> .config
+          fi
+          sed -i "s/192\.168\.[0-9]*\.[0-9]*/$WRT_IP/g" package/base-files/files/bin/config_generate
+          sed -i "s/hostname='.*'/hostname='$WRT_NAME'/g" package/base-files/files/bin/config_generate
+          make defconfig -j"$(nproc)"
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" config . "$WRT_MOCA"
+
+      - name: Download Packages
+        if: ${{ !inputs.TEST }}
+        run: |
+          cd ./wrt/
+          make download -j"$(nproc)" || make download -j1 V=s
+
+      - name: Compile Firmware
+        if: ${{ !inputs.TEST }}
+        run: |
+          cd ./wrt/
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Save Build Cache
+        if: ${{ !inputs.TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@main
+        with:
+          key: ${{ env.WRT_CACHE_KEY }}
+          path: |
+            ./wrt/.ccache
+            ./wrt/staging_dir/host*
+            ./wrt/staging_dir/tool*
+
+      - name: Verify and Collect Artifact (no Release)
+        run: |
+          bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" collect ./wrt "$WRT_TEST" "$WRT_MOCA"
+
+      - name: Upload Experimental Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CR1000A-PPE-XLATE${{ inputs.MOCA && '-moca' || '' }}-${{ github.run_id }}
+          path: ./wrt/upload/
+          if-no-files-found: error
+          retention-days: 14
