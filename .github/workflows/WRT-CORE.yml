@@ -104,7 +104,7 @@ jobs:
           sudo -E apt -yqq autoclean
           sudo -E apt -yqq clean
           sudo -E apt -yqq install dos2unix libfuse-dev
-          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-* ]]; then
             sudo -E apt -yqq install squashfs-tools device-tree-compiler u-boot-tools
           fi
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
@@ -124,8 +124,11 @@ jobs:
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
           WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
-          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES ]]; then
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-* ]]; then
             WRT_CACHE_PREFIX+="-cr1000a-6.18"
+          fi
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-RECOVERY ]]; then
+            echo "WRT_THEME=bootstrap" >> "$GITHUB_ENV"
           fi
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
@@ -175,7 +178,7 @@ jobs:
           fi
 
       - name: Apply CR1000A wired fix and wireless defaults
-        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        if: ${{ startsWith(inputs.WRT_CONFIG, 'CR1000A-6.18-') }}
         run: |
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" apply ./wrt
 
@@ -213,6 +216,7 @@ jobs:
           ./scripts/feeds install -a
 
       - name: Custom Packages
+        if: ${{ inputs.WRT_CONFIG != 'CR1000A-6.18-RECOVERY' }}
         run: |
           cd ./wrt/
 
@@ -228,21 +232,25 @@ jobs:
         run: |
           cd ./wrt/
 
-          if [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
+          if [[ "$WRT_CONFIG" == CR1000A-6.18-RECOVERY ]]; then
+            cat "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" >> .config
+            "$GITHUB_WORKSPACE/Scripts/Settings.sh"
+            cat "$GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt" >> .config
+          elif [[ "${WRT_CONFIG,,}" == *"test"* ]]; then
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt >> .config
+            $GITHUB_WORKSPACE/Scripts/Settings.sh
           else
             cat $GITHUB_WORKSPACE/Config/$WRT_CONFIG.txt $GITHUB_WORKSPACE/Config/GENERAL.txt >> .config
+            if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_MOCA" == true ]]; then
+              cat $GITHUB_WORKSPACE/Config/CR1000A-6.18-MOCA.txt >> .config
+            fi
+            $GITHUB_WORKSPACE/Scripts/Settings.sh
           fi
-          if [[ "$WRT_CONFIG" == CR1000A-6.18-WIFI-YES && "$WRT_MOCA" == true ]]; then
-            cat $GITHUB_WORKSPACE/Config/CR1000A-6.18-MOCA.txt >> .config
-          fi
-
-          $GITHUB_WORKSPACE/Scripts/Settings.sh
 
           make defconfig -j$(nproc) && make clean -j$(nproc)
 
       - name: Check resolved CR1000A config
-        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        if: ${{ startsWith(inputs.WRT_CONFIG, 'CR1000A-6.18-') }}
         run: |
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" config ./wrt "$WRT_MOCA"
 
@@ -283,7 +291,7 @@ jobs:
           echo "======================="
 
       - name: Package Firmware
-        if: ${{ !inputs.WRT_ARTIFACT_ONLY && inputs.WRT_CONFIG != 'CR1000A-6.18-WIFI-YES' }}
+        if: ${{ !inputs.WRT_ARTIFACT_ONLY && !startsWith(inputs.WRT_CONFIG, 'CR1000A-6.18-') }}
         run: |
           cd ./wrt/ && mkdir ./upload/
 
@@ -308,10 +316,10 @@ jobs:
           fi
 
       - name: Verify and collect CR1000A output
-        if: ${{inputs.WRT_CONFIG == 'CR1000A-6.18-WIFI-YES'}}
+        if: ${{ startsWith(inputs.WRT_CONFIG, 'CR1000A-6.18-') }}
         run: |
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-6.18.sh" collect ./wrt "$WRT_TEST" "$WRT_MOCA"
-          if [[ "$WRT_TEST" != 'true' ]]; then
+          if [[ "$WRT_TEST" != 'true' && "$WRT_CONFIG" != 'CR1000A-6.18-RECOVERY' ]]; then
             cd ./wrt/
             echo "WRT_KVER=$(find ./upload/ -type f -name '*.manifest' -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >> "$GITHUB_ENV"
             echo "WRT_LIST=$(find ./upload/ -type f -name '*.manifest' -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >> "$GITHUB_ENV"

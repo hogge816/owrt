@@ -1,0 +1,40 @@
+CONFIG_TARGET_qualcommax=y
+CONFIG_TARGET_qualcommax_ipq807x=y
+# CONFIG_TARGET_MULTI_PROFILE is not set
+# CONFIG_TARGET_PER_DEVICE_ROOTFS is not set
+CONFIG_TARGET_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y
+CONFIG_TARGET_ROOTFS_INITRAMFS=y
+CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y
+# CONFIG_TARGET_ROOTFS_SQUASHFS is not set
+CONFIG_CCACHE=y
+
+# Recovery essentials: 10G/2.5G LAN + 10G WAN + 2.4G/5G Wi-Fi + SSH + LuCI + GPT/FIT tools
+CONFIG_PACKAGE_kmod-dsa-rtl9303-spi=y
+CONFIG_PACKAGE_kmod-phy-aquantia=y
+CONFIG_PACKAGE_ipq-wifi-verizon_cr1000a=y
+CONFIG_PACKAGE_ath11k-firmware-ipq8074-ddwrt=y
+CONFIG_PACKAGE_kmod-ath11k=y
+CONFIG_PACKAGE_kmod-ath11k-ahb=y
+CONFIG_PACKAGE_cr1000a-recovery=y
+CONFIG_PACKAGE_uboot-envtools=y
+CONFIG_PACKAGE_sgdisk=y
+CONFIG_PACKAGE_e2fsprogs=y
+CONFIG_PACKAGE_losetup=y
+CONFIG_PACKAGE_blkid=y
+CONFIG_PACKAGE_mmc-utils=y
+CONFIG_PACKAGE_luci=y
+CONFIG_LUCI_LANG_zh_Hans=y
+CONFIG_PACKAGE_luci-theme-bootstrap=y
+
+# Trim non-recovery packages to stay comfortably below the 20 MiB U-Boot FIT limit
+# CONFIG_ATH11K_NSS_WIFI is not set
+# CONFIG_PACKAGE_kmod-nss-wifi-drv is not set
+# CONFIG_PACKAGE_nss-firmware-ipq8074 is not set
+# CONFIG_PACKAGE_ath11k-firmware-qcn9074-ddwrt is not set
+# CONFIG_PACKAGE_kmod-ath11k-pci is not set
+# CONFIG_PACKAGE_qca-ppe-qos is not set
+# CONFIG_PACKAGE_luci-app-qca-ppe-qos is not set
+# CONFIG_PACKAGE_luci-i18n-qca-ppe-qos-zh-cn is not set
+# CONFIG_PACKAGE_automount is not set
+# CONFIG_PACKAGE_f2fs-tools is not set
+# CONFIG_PACKAGE_kmod-fs-f2fs is not set

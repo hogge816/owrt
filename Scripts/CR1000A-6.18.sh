@@ -70,6 +70,78 @@ check_config() {
     fi
 }
 
+check_recovery_config() {
+    local symbol
+    for symbol in CONFIG_TARGET_qualcommax=y CONFIG_TARGET_qualcommax_ipq807x=y \
+                  CONFIG_TARGET_qualcommax_ipq807x_DEVICE_verizon_cr1000a=y \
+                  CONFIG_TARGET_ROOTFS_INITRAMFS=y CONFIG_PACKAGE_kmod-dsa-rtl9303-spi=y \
+                  CONFIG_PACKAGE_cr1000a-recovery=y CONFIG_PACKAGE_sgdisk=y \
+                  CONFIG_PACKAGE_e2fsprogs=y CONFIG_PACKAGE_losetup=y \
+                  CONFIG_PACKAGE_luci=y; do
+        grep -Fxq "$symbol" .config || fail "recovery config requires $symbol"
+    done
+    for symbol in CONFIG_TARGET_MULTI_PROFILE=y CONFIG_PACKAGE_kmod-nss-wifi-drv=y \
+                  CONFIG_PACKAGE_nikki=y CONFIG_PACKAGE_sing-box=y; do
+        ! grep -Fxq "$symbol" .config || fail "recovery config forbids $symbol"
+    done
+}
+
+verify_recovery_fit() (
+    local file=$1 bytes header size scratch fit config kernel fdt image hash algo expected actual byte
+    local index=0 found_kernel=0 found_fdt=0 found_hash
+    [[ -f "$file" ]] || fail 'recovery FIT file missing'
+    bytes=$(wc -c < "$file")
+    (( bytes >= 1024 && bytes <= 20971520 )) || fail "recovery FIT size $bytes exceeds 20 MiB limit"
+    header=$(od -An -tx1 -N8 "$file" | tr -d ' \n')
+    [[ "${header%????????}" == d00dfeed ]] || fail 'recovery FIT bad FDT magic'
+    size=$((16#${header#????????}))
+    (( size >= 1024 && size <= bytes )) || fail "recovery FIT header size $size invalid for $bytes bytes"
+    scratch=$(mktemp -d)
+    trap 'rm -rf -- "$scratch"' EXIT
+    fit="$scratch/image.itb"
+    head -c "$size" "$file" > "$fit"
+    [[ "$(wc -c < "$fit")" -eq "$size" ]] || fail 'recovery FIT truncated'
+    config=$(fdtget -t s "$fit" /configurations default) || fail 'recovery FIT missing default config'
+    [[ "$config" == config@verizon_cr1000a ]] || fail "unexpected recovery FIT default config: $config"
+    kernel=$(fdtget -t s "$fit" "/configurations/$config" kernel) || fail 'recovery FIT missing kernel'
+    fdt=$(fdtget -t s "$fit" "/configurations/$config" fdt) || fail 'recovery FIT missing fdt'
+    [[ -n "$kernel" && -n "$fdt" && "$kernel" != "$fdt" ]] || fail 'recovery FIT invalid kernel/fdt names'
+    for image in $(fdtget -l "$fit" /images); do
+        case "$image" in
+            "$kernel")
+                [[ "$(fdtget -t s "$fit" "/images/$image" type)" == kernel ]] || fail "recovery FIT $image type != kernel"
+                found_kernel=1
+                ;;
+            "$fdt")
+                [[ "$(fdtget -t s "$fit" "/images/$image" type)" == flat_dt ]] || fail "recovery FIT $image type != flat_dt"
+                found_fdt=1
+                ;;
+        esac
+        dumpimage -T flat_dt -p "$index" -o "$scratch/$image" "$fit" > /dev/null || fail "dumpimage failed for $image"
+        found_hash=0
+        for hash in $(fdtget -l "$fit" "/images/$image"); do
+            algo=$(fdtget -t s "$fit" "/images/$image/$hash" algo 2>/dev/null) || continue
+            [[ "$algo" == sha1 ]] || continue
+            expected=''
+            for byte in $(fdtget -t bx "$fit" "/images/$image/$hash" value); do
+                expected+=$(printf '%02x' "0x$byte")
+            done
+            actual=$(sha1sum "$scratch/$image")
+            [[ "$expected" == "${actual%% *}" ]] || fail "recovery FIT sha1 mismatch for $image"
+            found_hash=1
+        done
+        [[ "$found_hash" == 1 ]] || fail "recovery FIT missing sha1 hash for $image"
+        if [[ "$image" == "$fdt" ]]; then
+            case "$(fdtget -t s "$scratch/$image" / compatible)" in
+                verizon,cr1000a|verizon,cr1000a\ *) ;;
+                *) fail 'recovery FIT DTB compatible is not verizon,cr1000a' ;;
+            esac
+        fi
+        index=$((index + 1))
+    done
+    [[ "$found_kernel" == 1 && "$found_fdt" == 1 ]] || fail 'recovery FIT missing kernel or fdt image'
+)
+
 [[ $# -ge 2 ]] || fail 'usage: CR1000A-6.18.sh <apply|vantage|maofan|moca|config|collect> <source-dir> [args]'
 action=$1
 cd -- "$2"
@@ -157,7 +229,11 @@ EOF
         rm -rf tmp/.packageinfo tmp/.targetinfo tmp/info
         ;;
     config)
-        check_config "${3:-false}"
+        if [[ "${WRT_CONFIG:-}" == CR1000A-6.18-RECOVERY ]]; then
+            check_recovery_config
+        else
+            check_config "${3:-false}"
+        fi
         ;;
     collect)
         [[ "${WRT_HASH:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'missing or invalid CI source revision'
@@ -167,6 +243,27 @@ EOF
         [[ "${3:-}" == true || "${3:-}" == false ]] || fail 'collect requires a config-only boolean'
         moca=${4:-false}
         [[ "$moca" == true || "$moca" == false ]] || fail 'collect MoCA flag must be true or false'
+        if [[ "${WRT_CONFIG:-}" == CR1000A-6.18-RECOVERY ]]; then
+            check_recovery_config
+            mkdir upload
+            cp -- .config upload/resolved.config
+            printf 'openwrt=%s\nbuilder=%s\nrecovery=true\n' "$WRT_HASH" "${GITHUB_SHA:-local}" > upload/source.txt
+            if [[ -f target/linux/generic/kernel-6.18 ]]; then
+                printf 'kernel=%s\n' "$(kernel_version)" >> upload/source.txt
+            fi
+            if [[ "$3" == false ]]; then
+                shopt -s nullglob
+                target=bin/targets/qualcommax/ipq807x
+                fit_images=("$target"/*-verizon_cr1000a-initramfs-uImage.itb)
+                manifests=("$target"/*.manifest)
+                [[ ${#fit_images[@]} == 1 && -s "${fit_images[0]}" ]] || fail 'expected exactly one CR1000A initramfs recovery FIT'
+                verify_recovery_fit "${fit_images[0]}"
+                cp -- "${fit_images[0]}" upload/
+                [[ ${#manifests[@]} == 1 ]] && cp -- "${manifests[0]}" upload/
+            fi
+            (cd upload && sha256sum -- * > sha256sums)
+            exit 0
+        fi
         check_config "$moca"
         mkdir upload
         cp -- .config upload/resolved.config

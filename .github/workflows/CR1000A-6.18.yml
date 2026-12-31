@@ -16,6 +16,10 @@ on:
         type: string
         required: false
         default: ''
+      RECOVERY:
+        description: Build <=20 MiB initramfs-uImage.itb recovery FIT image (artifact only).
+        type: boolean
+        default: false
 
 permissions: write-all
 
@@ -23,7 +27,7 @@ jobs:
   cr1000a:
     uses: ./.github/workflows/WRT-CORE.yml
     with:
-      WRT_CONFIG: CR1000A-6.18-WIFI-YES
+      WRT_CONFIG: ${{ inputs.RECOVERY && 'CR1000A-6.18-RECOVERY' || 'CR1000A-6.18-WIFI-YES' }}
       WRT_THEME: maofan
       WRT_NAME: CR1000A
       WRT_SSID: CR1000A-TEST
@@ -35,6 +39,6 @@ jobs:
       WRT_SOURCE: VIKINGYFY/immortalwrt
       WRT_SOURCE_REV: ${{ inputs.SOURCE_REV }}
       WRT_RUNNER: ubuntu-24.04
-      WRT_ARTIFACT_ONLY: ${{ inputs.TEST || false }}
+      WRT_ARTIFACT_ONLY: ${{ inputs.TEST || inputs.RECOVERY || false }}
       WRT_TEST: ${{ inputs.TEST || false }}
-      WRT_MOCA: ${{ inputs.MOCA }}
+      WRT_MOCA: ${{ !inputs.RECOVERY && inputs.MOCA }}

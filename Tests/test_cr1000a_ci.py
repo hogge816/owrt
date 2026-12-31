@@ -91,11 +91,105 @@ class ConfigGateTests(unittest.TestCase):
         self.assertRegex(workflow, re.compile(r'^\s*workflow_dispatch:\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*permissions:\s*write-all\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*MOCA:\s*\n(?:\s+.*\n)*?\s+default:\s*true\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*RECOVERY:\s*\n(?:\s+.*\n)*?\s+default:\s*false\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*SOURCE_REV:\s*\n(?:\s+.*\n)*?\s+default:\s*\x27\x27\s*$', re.M))
         self.assertRegex(workflow, re.compile(r'^\s*WRT_SOURCE_REV:\s*\$\{\{\s*inputs\.SOURCE_REV\s*\}\}\s*$', re.M))
         self.assertNotRegex(workflow, re.compile(r'\b[0-9a-f]{40}\b'))
-        self.assertRegex(workflow, re.compile(r'^\s*WRT_ARTIFACT_ONLY:\s*\$\{\{\s*inputs\.TEST\s*\|\|\s*false\s*\}\}\s*$', re.M))
-        self.assertRegex(workflow, re.compile(r'^\s*WRT_MOCA:\s*\$\{\{\s*inputs\.MOCA\s*\}\}\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_ARTIFACT_ONLY:\s*\$\{\{\s*inputs\.TEST\s*\|\|\s*inputs\.RECOVERY\s*\|\|\s*false\s*\}\}\s*$', re.M))
+        self.assertRegex(workflow, re.compile(r'^\s*WRT_MOCA:\s*\$\{\{\s*!inputs\.RECOVERY\s*&&\s*inputs\.MOCA\s*\}\}\s*$', re.M))
+
+    def test_recovery_config_and_collect_checks(self):
+        recovery_seed = (ROOT / 'Config/CR1000A-6.18-RECOVERY.txt').read_text()
+        self.env['WRT_CONFIG'] = 'CR1000A-6.18-RECOVERY'
+        self.kconfig.write_text(recovery_seed)
+        result = self.gate('config')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.kconfig.write_text(recovery_seed + 'CONFIG_TARGET_MULTI_PROFILE=y\n')
+        result = self.gate('config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_TARGET_MULTI_PROFILE=y', result.stderr)
+
+        self.kconfig.write_text(recovery_seed + 'CONFIG_PACKAGE_kmod-nss-wifi-drv=y\n')
+        result = self.gate('config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_PACKAGE_kmod-nss-wifi-drv=y', result.stderr)
+
+        dropped_dsa = recovery_seed.replace(
+            'CONFIG_PACKAGE_kmod-dsa-rtl9303-spi=y',
+            '# CONFIG_PACKAGE_kmod-dsa-rtl9303-spi is not set',
+        )
+        self.kconfig.write_text(dropped_dsa)
+        result = self.gate('config')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CONFIG_PACKAGE_kmod-dsa-rtl9303-spi=y', result.stderr)
+
+        self.kconfig.write_text(recovery_seed)
+        result = self.gate('collect', 'true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.source / 'upload'
+        self.assertIn('recovery=true', (out / 'source.txt').read_text())
+        subprocess.run(['sha256sum', '-c', 'sha256sums'], cwd=out, check=True, capture_output=True)
+
+        def clear_upload():
+            if out.exists():
+                for p in out.iterdir():
+                    p.unlink()
+                out.rmdir()
+
+        target = self.source / 'bin/targets/qualcommax/ipq807x'
+        target.mkdir(parents=True, exist_ok=True)
+        clear_upload()
+        result = self.gate('collect', 'false')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('initramfs recovery FIT', result.stderr)
+
+        clear_upload()
+        fit = target / 'immortalwrt-qualcommax-ipq807x-verizon_cr1000a-initramfs-uImage.itb'
+        fit.write_bytes(b'\x00' * (20 * 1024 * 1024 + 1))
+        result = self.gate('collect', 'false')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('20 MiB limit', result.stderr)
+
+        clear_upload()
+        fit.write_bytes(b'not-a-fit' * 200)
+        result = self.gate('collect', 'false')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bad FDT magic', result.stderr)
+
+    def test_settings_sh_bootstrap_theme_skips_config_package(self):
+        for rel in (
+            'feeds/luci/collections/luci/Makefile',
+            'feeds/luci/modules/luci-mod-system/flash.js',
+            'feeds/luci/modules/luci-mod-status/10_system.js',
+            'package/base-files/files/bin/config_generate',
+        ):
+            path = self.source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('placeholder\n')
+        env = {
+            **self.env,
+            'WRT_CONFIG': 'CR1000A-6.18-RECOVERY',
+            'WRT_THEME': 'bootstrap',
+            'WRT_IP': '192.168.10.1',
+            'WRT_NAME': 'CR1000A',
+            'WRT_MARK': 'hogge816',
+            'WRT_DATE': '26.12.31',
+            'WRT_TARGET': 'qualcommax',
+            'WRT_WIFI': 'none',
+            'GITHUB_WORKSPACE': '/nonexistent',
+        }
+        result = subprocess.run(
+            ['bash', str(ROOT / 'Scripts/Settings.sh')],
+            cwd=self.source,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cfg = self.kconfig.read_text()
+        self.assertIn('CONFIG_PACKAGE_luci-theme-bootstrap=y\n', cfg)
+        self.assertNotIn('luci-app-bootstrap-config', cfg)
 
     def test_collect_validates_hash_and_optional_source_rev(self):
         self.kconfig.write_text(self.seed)

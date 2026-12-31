@@ -49,7 +49,7 @@ exit 0
 EOF
 		chmod 0755 "$MAOFAN_DEFAULTS"
 	fi
-else
+elif [[ "$WRT_THEME" != bootstrap ]]; then
 	echo "CONFIG_PACKAGE_luci-app-$WRT_THEME-config=y" >> ./.config
 fi
 
