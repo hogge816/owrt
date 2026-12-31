@@ -1,6 +1,15 @@
 name: CR1000A-PPE-XLATE
 
 on:
+  push:
+    branches:
+      - cr1000a-ppe-xlate
+    paths:
+      - '.github/workflows/CR1000A-PPE-XLATE.yml'
+      - 'Config/CR1000A-PPE-XLATE-WIFI-YES.txt'
+      - 'Patches/CR1000A-PPE-XLATE/**'
+      - 'Scripts/CR1000A-PPE-XLATE.sh'
+      - 'Tests/test_cr1000a_ppe_xlate.py'
   workflow_dispatch:
     inputs:
       TEST:
@@ -17,9 +26,13 @@ on:
         required: false
         default: 'b7da1285af89c7a4f7d7938a35a5ebb999888646'
 
+concurrency:
+  group: cr1000a-ppe-xlate-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 jobs:
   ppe-xlate:
@@ -28,7 +41,7 @@ jobs:
     env:
       WRT_REPO: https://github.com/JuliusBairaktaris/openwrt-ppe-nss.git
       WRT_BRANCH: ppe-xlate-pr
-      WRT_SOURCE_REV: ${{ inputs.SOURCE_REV }}
+      WRT_SOURCE_REV: ${{ inputs.SOURCE_REV || 'b7da1285af89c7a4f7d7938a35a5ebb999888646' }}
       WRT_SSID: CR1000A-PPE-TEST
       WRT_WORD: '12345678'
       WRT_IP: 192.168.10.1
@@ -76,13 +89,13 @@ jobs:
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" apply ./wrt
 
       - name: Apply optional MoCA packages
-        if: ${{ inputs.MOCA }}
+        if: ${{ env.WRT_MOCA == 'true' }}
         run: |
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" moca ./wrt
 
       - name: Restore Build Cache
         id: cache-restore
-        if: ${{ !inputs.TEST }}
+        if: ${{ env.WRT_TEST != 'true' }}
         uses: actions/cache/restore@main
         with:
           key: ${{ env.WRT_CACHE_KEY }}
@@ -93,7 +106,7 @@ jobs:
             ./wrt/staging_dir/tool*
 
       - name: Prepare Restored Build Cache
-        if: ${{ !inputs.TEST && steps.cache-restore.outputs.cache-matched-key != '' }}
+        if: ${{ env.WRT_TEST != 'true' && steps.cache-restore.outputs.cache-matched-key != '' }}
         run: |
           find "./wrt/staging_dir" -type d -name "stamp" -not -path "*target*" | while read -r DIR; do
             find "$DIR" -type f -exec touch {} +
@@ -120,19 +133,19 @@ jobs:
           bash "$GITHUB_WORKSPACE/Scripts/CR1000A-PPE-XLATE.sh" config . "$WRT_MOCA"
 
       - name: Download Packages
-        if: ${{ !inputs.TEST }}
+        if: ${{ env.WRT_TEST != 'true' }}
         run: |
           cd ./wrt/
           make download -j"$(nproc)" || make download -j1 V=s
 
       - name: Compile Firmware
-        if: ${{ !inputs.TEST }}
+        if: ${{ env.WRT_TEST != 'true' }}
         run: |
           cd ./wrt/
           make -j"$(nproc)" || make -j1 V=s
 
       - name: Save Build Cache
-        if: ${{ !inputs.TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
+        if: ${{ env.WRT_TEST != 'true' && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@main
         with:
           key: ${{ env.WRT_CACHE_KEY }}
