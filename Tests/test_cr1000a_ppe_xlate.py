@@ -96,7 +96,19 @@ def check_source(root: Path) -> None:
     assert 'early_lookup_bdev(blkdev, &dev)' in p0993.read_text(), \
         '0993 must wait for the oops block device before pstore_blk registers'
 
-    # 6. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
+    # 6. RTL822x PHY entries that call rtl822x(b)_config_init must allocate priv via probe().
+    p720_09 = root / 'target/linux/generic/pending-6.18/720-09-net-phy-realtek-add-missing-probe-for-rtl822x.patch'
+    txt720_09 = p720_09.read_text()
+    for entry in (
+        'RTL8226B_RTL8221B 2.5Gbps PHY',
+        'RTL8226-CG 2.5Gbps PHY',
+        'RTL8226B-CG_RTL8221B-CG 2.5Gbps PHY',
+    ):
+        assert entry in txt720_09, f'720-09 must cover {entry}'
+    assert txt720_09.count('.probe\t\t= rtl822x_probe,') == 3, \
+        '720-09 must add .probe = rtl822x_probe to all three RTL822x entries'
+
+    # 7. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
     run_host_c_test()
     print('ok: cr1000a ppe-xlate source invariants and host C tests passed')
 

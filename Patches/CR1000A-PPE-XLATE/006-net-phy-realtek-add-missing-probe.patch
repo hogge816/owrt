@@ -1,0 +1,45 @@
+diff --git a/target/linux/generic/pending-6.18/720-09-net-phy-realtek-add-missing-probe-for-rtl822x.patch b/target/linux/generic/pending-6.18/720-09-net-phy-realtek-add-missing-probe-for-rtl822x.patch
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/target/linux/generic/pending-6.18/720-09-net-phy-realtek-add-missing-probe-for-rtl822x.patch
+@@ -0,0 +1,39 @@
++From: CR1000A-PPE-XLATE <noreply@example.invalid>
++Subject: [PATCH] net: phy: realtek: add missing probe for RTL822x driver entries
++
++rtl822x_probe() allocates phydev->priv (struct rtl822x_priv) and
++rtl822x_init_phycr1() dereferences priv->enable_aldps. The
++"RTL8226B_RTL8221B", "RTL8226-CG" and "RTL8226B-CG_RTL8221B-CG" driver
++entries call rtl822x_config_init()/rtl822xb_config_init() but do not set
++.probe, leaving phydev->priv NULL and causing a NULL dereference in
++config_init when the PHY is attached (observed on CR1000A lan2/lan3
++RTL8221B PHYs).
++
++Add the missing .probe callbacks.
++
++--- a/drivers/net/phy/realtek/realtek_main.c
+++++ b/drivers/net/phy/realtek/realtek_main.c
++@@ -3959,6 +3959,7 @@
++ 	}, {
++ 		.match_phy_device = rtl8221b_match_phy_device,
++ 		.name		= "RTL8226B_RTL8221B 2.5Gbps PHY",
+++		.probe		= rtl822x_probe,
++ 		.soft_reset	= genphy_soft_reset,
++ 		.get_features	= rtl822x_get_features,
++ 		.config_aneg	= rtl822x_config_aneg,
++@@ -3976,6 +3977,7 @@
++ 	}, {
++ 		PHY_ID_MATCH_EXACT(0x001cc838),
++ 		.name		= "RTL8226-CG 2.5Gbps PHY",
+++		.probe		= rtl822x_probe,
++ 		.soft_reset	= rtl822x_c45_soft_reset,
++ 		.get_features	= rtl822x_c45_get_features,
++ 		.config_aneg	= rtl822x_c45_config_aneg,
++@@ -3990,6 +3992,7 @@
++ 	}, {
++ 		PHY_ID_MATCH_EXACT(0x001cc848),
++ 		.name		= "RTL8226B-CG_RTL8221B-CG 2.5Gbps PHY",
+++		.probe		= rtl822x_probe,
++ 		.soft_reset	= genphy_soft_reset,
++ 		.get_features	= rtl822x_get_features,
++ 		.config_aneg	= rtl822x_config_aneg,
