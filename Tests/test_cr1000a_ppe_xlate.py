@@ -76,7 +76,27 @@ def check_source(root: Path) -> None:
     uci = (root / 'target/linux/qualcommax/ipq807x/base-files/etc/uci-defaults/12-cr1000a-defaults').read_text()
     assert "flow_offloading_hw='1'" in uci and "anon_mount='0'" in uci and 'cr1000a_wan_pause' in uci
 
-    # 5. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
+    # 5. Stage 2 diagnostic (plan B): pstore_blk on oops partition + early boot log.
+    cfg_lines = (root / 'target/linux/qualcommax/ipq807x/config-default').read_text().splitlines()
+    for symbol in (
+        'CONFIG_PSTORE=y',
+        'CONFIG_PSTORE_CONSOLE=y',
+        'CONFIG_PSTORE_BLK=y',
+        'CONFIG_PSTORE_BLK_BLKDEV="/dev/mmcblk0p27"',
+        'CONFIG_PSTORE_BLK_MAX_REASON=2',
+        '# CONFIG_PANIC_ON_OOPS is not set',
+    ):
+        assert symbol in cfg_lines, f'ipq807x/config-default must enable {symbol}'
+    assert 'pstore_blk.best_effort=1' in dts and 'pstore_blk.blkdev=/dev/mmcblk0p27' in dts
+    assert (root / 'target/linux/qualcommax/ipq807x/base-files/etc/init.d/stage2-diag').is_file(), \
+        'missing early stage2 diagnostic logger'
+    assert (root / 'target/linux/qualcommax/ipq807x/base-files/usr/share/stage2-diag.sh').is_file(), \
+        'missing stage2 diagnostic snapshot helper'
+    p0993 = root / 'target/linux/qualcommax/patches-6.18/0993-pstore-blk-wait-for-block-device.patch'
+    assert 'early_lookup_bdev(blkdev, &dev)' in p0993.read_text(), \
+        '0993 must wait for the oops block device before pstore_blk registers'
+
+    # 6. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
     run_host_c_test()
     print('ok: cr1000a ppe-xlate source invariants and host C tests passed')
 

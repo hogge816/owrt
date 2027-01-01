@@ -109,7 +109,8 @@ case "$action" in
         for p in 001-kernel-rtl9303-dsa-and-nvmem \
                  002-cr1000a-board-dts-and-glue \
                  003-ppe-v1-rtl9303-cascade-and-rx-order \
-                 004-cr1000a-wifi-and-boot-defaults; do
+                 004-cr1000a-wifi-and-boot-defaults \
+                 005-stage2-diagnostic-pstore-bootlog; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done
