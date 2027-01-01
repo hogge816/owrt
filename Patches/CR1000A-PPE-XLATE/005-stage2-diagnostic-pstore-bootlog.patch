@@ -106,10 +106,17 @@ index 0000000..d5821a7
 +	sleep 2
 +done
 diff --git a/target/linux/qualcommax/ipq807x/config-default b/target/linux/qualcommax/ipq807x/config-default
-index cc82d39..996504b 100644
+index cc82d39..ea09c4b 100644
 --- a/target/linux/qualcommax/ipq807x/config-default
 +++ b/target/linux/qualcommax/ipq807x/config-default
-@@ -15,11 +15,20 @@ CONFIG_NET_REDIRECT=y
+@@ -9,17 +9,27 @@ CONFIG_MDIO_BITBANG=y
+ CONFIG_MDIO_GPIO=y
+ # CONFIG_MFD_HI6421_SPMI is not set
+ CONFIG_MFD_SPMI_PMIC=y
++# CONFIG_MTD_PSTORE is not set
+ CONFIG_MTD_UBI_NVMEM=y
+ CONFIG_NET_DSA_QCA8K=y
+ CONFIG_NET_REDIRECT=y
  CONFIG_NVMEM_BLOCK=y
  # CONFIG_NVMEM_SPMI_SDAM is not set
  CONFIG_PACKING=y
