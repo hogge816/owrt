@@ -1,0 +1,202 @@
+diff --git a/package/kernel/rtl9303/src/rtl9303-dsa.c b/package/kernel/rtl9303/src/rtl9303-dsa.c
+index 2a2dcdc..175f9d4 100644
+--- a/package/kernel/rtl9303/src/rtl9303-dsa.c
++++ b/package/kernel/rtl9303/src/rtl9303-dsa.c
+@@ -7,6 +7,11 @@
+  * RX service VLANs preserve ingress identity while sharing a bridge FID.
+  * Separate, non-learning TX VLANs deliver CPU packets to exactly one port.
+  * Local VLAN-aware unicast forwarding uses the switch's VLAN and L2 tables.
++ * A hardware bridge domain also gets one shared TX VID (0xd00 | sw << 5 | bridge)
++ * that a connection accelerator may use to hand frames for the whole domain to the
++ * switch, which then forwards them by destination MAC. It is never used on RX and
++ * never part of the CPU ingress VLAN conversion, so the per-port RX VIDs keep
++ * identifying the source port.
+  * Multicast requiring software replication goes to the Linux bridge.
+  */
+ #include <linux/bitfield.h>
+@@ -31,6 +36,7 @@
+ #define RTL9303_RESET_VID	1
+ #define RTL9303_VID_BASE		0xe00
+ #define RTL9303_TX_VID_BASE	0xf00
++#define RTL9303_BR_VID_BASE	0xd00
+ #define RTL9303_PROFILE		7
+ #define RTL9303_TX_PROFILE	6
+ #define RTL9303_FID_BASE	48
+@@ -173,6 +179,8 @@ struct rtl9303 {
+ 	struct delayed_work stats_work;
+ 	bool bridge_valid;
+ 	bool cpu_ivc;
++	/* Shared TX VID of the hardware bridge domain as written to the chip, or 0. */
++	u16 bridge_vid;
+ 	u32 enabled;
+ 	u32 user_mask;
+ 	u32 vlan_offload;
+@@ -180,6 +188,8 @@ struct rtl9303 {
+ };
+ 
+ static int rtl9303_fdb_sync(struct rtl9303 *priv, u32 forwarding);
++static int rtl9303_vlan_write(struct rtl9303 *priv, u16 vid, u32 members,
++			      u32 untagged, bool shared, int profile);
+ 
+ static int rtl9303_mib_read(struct rtl9303 *priv, int port, int index, u64 *value)
+ {
+@@ -282,6 +292,12 @@ static u16 rtl9303_vid(struct dsa_switch *ds, int port)
+ 	return RTL9303_VID_BASE | (ds->index << 5) | port;
+ }
+ 
++/* One VID for all frames that the CPU hands to hardware bridge @bridge. */
++static u16 rtl9303_bridge_vid(struct dsa_switch *ds, u8 bridge)
++{
++	return RTL9303_BR_VID_BASE | (ds->index << 5) | bridge;
++}
++
+ static int rtl9303_table(struct rtl9303 *priv, int engine, int table,
+ 			 int index, u32 *data, int words, bool write)
+ {
+@@ -415,8 +431,14 @@ static void rtl9303_teardown(struct dsa_switch *ds)
+ 	cancel_delayed_work_sync(&priv->stats_work);
+ 	guard(mutex)(&priv->table_lock);
+ 	WRITE_ONCE(priv->tag_data.fwd_mask, 0);
++	WRITE_ONCE(priv->tag_data.bridge_vid, 0);
+ 	if (priv->cpu_ivc && rtl9303_ivc_release(priv))
+ 		dev_err(ds->dev, "failed to release conduit VLAN conversion\n");
++	if (priv->bridge_vid) {
++		if (rtl9303_vlan_write(priv, priv->bridge_vid, 0, 0, false, RTL9303_PROFILE))
++			dev_err(ds->dev, "failed to release bridge TX VID 0x%x\n", priv->bridge_vid);
++		priv->bridge_vid = 0;
++	}
+ 	list_for_each_entry_safe(entry, next, &priv->fdb, list) {
+ 		list_del(&entry->list);
+ 		kfree(entry);
+@@ -512,6 +534,34 @@ static u32 rtl9303_vlan_offload_mask(struct rtl9303 *priv, u32 *svl)
+ 	return candidates & ~conflicts;
+ }
+ 
++/* The shared TX VID lets the CPU address a whole hardware bridge domain by
++ * destination MAC, so every condition under which the switch must not forward
++ * between two of its ports by itself has to switch it off. The CPU ingress is
++ * not subject to the user ports' isolation and spanning tree masks.
++ */
++static u16 rtl9303_bridge_tx_vid(struct rtl9303 *priv, u32 svl, u32 forwarding)
++{
++	u8 bridge;
++	int p;
++
++	if (!svl)
++		return 0;
++	bridge = priv->ports[__ffs(svl)].bridge;
++	for (p = 0; p < RTL9303_PORTS; p++) {
++		const struct rtl9303_port *port = &priv->ports[p];
++
++		/* Another hardware-forwarded bridge would share the SVL FID. */
++		if ((forwarding & BIT(p)) && port->bridge != bridge)
++			return 0;
++		if (!(svl & BIT(p)))
++			continue;
++		if (port->filtering || port->stp != BR_STATE_FORWARDING ||
++		    !(port->flags & BR_LEARNING) || (port->flags & BR_ISOLATED))
++			return 0;
++	}
++	return rtl9303_bridge_vid(&priv->ds, bridge);
++}
++
+ static int rtl9303_vlan_sync(struct rtl9303 *priv, u32 vlan_offload)
+ {
+ 	int vid, ret;
+@@ -543,7 +593,7 @@ static int rtl9303_vlan_reset(struct rtl9303 *priv)
+ {
+ 	u32 managed = (priv->user_mask | BIT(priv->cpu_port)) << 3;
+ 	u32 row[2], untagged;
+-	int p, vid, ret;
++	int p, br, vid, ret;
+ 
+ 	for (p = 0; p < RTL9303_PORTS; p++) {
+ 		if (!(priv->user_mask & BIT(p)))
+@@ -552,6 +602,8 @@ static int rtl9303_vlan_reset(struct rtl9303 *priv)
+ 		__set_bit(RTL9303_TX_VID_BASE | (priv->ds.index << 5) | p,
+ 			  priv->reserved_vids);
+ 	}
++	for (br = 1; br <= RTL9303_BRIDGES; br++)
++		__set_bit(rtl9303_bridge_vid(&priv->ds, br), priv->reserved_vids);
+ 	for (vid = 0; vid < VLAN_N_VID; vid++) {
+ 		u32 remove = managed;
+ 
+@@ -685,6 +737,7 @@ static void rtl9303_stop(struct rtl9303 *priv)
+ 
+ 	priv->bridge_valid = false;
+ 	WRITE_ONCE(priv->tag_data.fwd_mask, 0);
++	WRITE_ONCE(priv->tag_data.bridge_vid, 0);
+ 	for (p = 0; p < RTL9303_PORTS; p++)
+ 		if (priv->user_mask & BIT(p))
+ 			regmap_update_bits(priv->map, RTL9303_MAC_CTRL(p),
+@@ -698,14 +751,16 @@ static void rtl9303_stop(struct rtl9303 *priv)
+ static int rtl9303_apply_bridge(struct rtl9303 *priv)
+ {
+ 	u32 vlan_offload, forwarding, svl;
+-	u16 fid;
++	u16 fid, br_vid, prev_vid;
+ 	int p, q, ret;
+ 
+ 	lockdep_assert_held(&priv->table_lock);
+ 	vlan_offload = rtl9303_vlan_offload_mask(priv, &svl);
+ 	forwarding = vlan_offload | svl;
+ 	fid = svl ? RTL9303_FID_BASE + priv->ports[__ffs(svl)].bridge : 0;
++	br_vid = rtl9303_bridge_tx_vid(priv, svl, forwarding);
+ 	priv->bridge_valid = false;
++	WRITE_ONCE(priv->tag_data.bridge_vid, 0);
+ 	for (p = 0; p < RTL9303_PORTS; p++) {
+ 		if (!(priv->user_mask & BIT(p)))
+ 			continue;
+@@ -777,6 +832,31 @@ static int rtl9303_apply_bridge(struct rtl9303 *priv)
+ 		if (ret)
+ 			goto fail;
+ 	}
++
++	/* Members are the user ports of the shared domain and the CPU; the user
++	 * ports send it untagged. It uses the same L2 profile and shared FID as
++	 * the RX VLANs and is not in the CPU ingress conversion table.
++	 */
++	prev_vid = priv->bridge_vid;
++	if (prev_vid && prev_vid != br_vid) {
++		ret = rtl9303_vlan_write(priv, prev_vid, 0, 0, false, RTL9303_PROFILE);
++		if (ret)
++			goto fail;
++		priv->bridge_vid = 0;
++		dev_info(priv->ds.dev, "bridge TX VID 0x%x released\n", prev_vid);
++	}
++	if (br_vid) {
++		/* A failed write may leave a partial row; clear it later. */
++		priv->bridge_vid = br_vid;
++		ret = rtl9303_vlan_write(priv, br_vid, svl | BIT(priv->cpu_port), svl,
++					 true, RTL9303_PROFILE);
++		if (ret)
++			goto fail;
++		WRITE_ONCE(priv->tag_data.bridge_vid, br_vid);
++		if (prev_vid != br_vid)
++			dev_info(priv->ds.dev, "bridge TX VID 0x%x for ports 0x%x\n",
++				 br_vid, svl);
++	}
+ 	WRITE_ONCE(priv->tag_data.fwd_mask, forwarding);
+ 	for (p = 0; p < RTL9303_PORTS; p++) {
+ 		if (!(priv->enabled & BIT(p)))
+diff --git a/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch b/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch
+index 885768c..b68c461 100644
+--- a/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch
++++ b/target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch
+@@ -11,7 +11,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
+ ---
+ --- /dev/null
+ +++ b/include/linux/dsa/rtl9303.h
+-@@ -0,0 +1,11 @@
++@@ -0,0 +1,12 @@
+ +/* SPDX-License-Identifier: GPL-2.0-only */
+ +#ifndef _LINUX_DSA_RTL9303_H
+ +#define _LINUX_DSA_RTL9303_H
+@@ -20,6 +20,7 @@ Signed-off-by: ViKing <viking.yfy@qq.com>
+ +
+ +struct rtl9303_tag_data {
+ +	u32 fwd_mask;
+++	u16 bridge_vid;
+ +};
+ +
+ +#endif

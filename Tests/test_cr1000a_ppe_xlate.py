@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -108,9 +109,126 @@ def check_source(root: Path) -> None:
     assert txt720_09.count('.probe\t\t= rtl822x_probe,') == 3, \
         '720-09 must add .probe = rtl822x_probe to all three RTL822x entries'
 
-    # 7. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
+    # 7. RTL9303 shared bridge-domain TX VID (phase 1 of the Wi-Fi<->LAN offload design).
+    tag_h = root / 'target/linux/qualcommax/patches-6.18/0992-net-dsa-rtl9303-track-port-forwarding-offload.patch'
+    assert 'u16 bridge_vid;' in tag_h.read_text(), 'tag_data must publish bridge_vid to PPE'
+    check_rtl9303_bridge_vid((root / 'package/kernel/rtl9303/src/rtl9303-dsa.c').read_text())
+
+    # 8. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
     run_host_c_test()
     print('ok: cr1000a ppe-xlate source invariants and host C tests passed')
+
+
+def _c_function(src: str, name: str) -> str:
+    match = re.search(rf'^static [^\n]*\b{name}\(.*?^}}', src, re.M | re.S)
+    assert match, f'missing {name}'
+    return match[0]
+
+
+def check_rtl9303_bridge_vid(src: str) -> None:
+    """The shared TX VID must never weaken per-port RX identity or bypass isolation."""
+    assert '#define RTL9303_BR_VID_BASE\t0xd00' in src
+    # Never part of the RX VID space (0xe..) or of the CPU ingress conversion table.
+    ivc = _c_function(src, 'rtl9303_ivc_setup')
+    assert 'bridge_vid' not in ivc and 'BR_VID' not in ivc, 'bridge VID must bypass the CPU IVC'
+    assert 'rtl9303_bridge_vid' in _c_function(src, 'rtl9303_vlan_reset'), \
+        'bridge VIDs must be reserved against customer VLANs'
+    assert 'rtl9303_bridge_vid' not in _c_function(src, 'rtl9303_get_symmetric_vlan')
+    assert 'priv->bridge_vid' in _c_function(src, 'rtl9303_teardown'), 'teardown must clear the row'
+    apply_body = _c_function(src, 'rtl9303_apply_bridge')
+    assert 'rtl9303_bridge_tx_vid(priv, svl, forwarding)' in apply_body
+    flat = re.sub(r'\s+', ' ', apply_body)
+    assert 'svl | BIT(priv->cpu_port), svl, true, RTL9303_PROFILE' in flat, \
+        'bridge VID: members=domain+CPU, user ports untagged, shared FID, RX profile'
+    assert 'WRITE_ONCE(priv->tag_data.bridge_vid, br_vid)' in apply_body, \
+        'bridge VID must be published only after the VLAN row is written'
+    assert 'WRITE_ONCE(priv->tag_data.bridge_vid, 0)' in apply_body, \
+        'bridge VID must be unpublished before reconfiguration'
+    for fn in ('rtl9303_stop', 'rtl9303_teardown'):
+        assert 'WRITE_ONCE(priv->tag_data.bridge_vid, 0)' in _c_function(src, fn), \
+            f'{fn} must withdraw the published bridge VID'
+
+    code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+#define BIT(n) (1UL << (n))
+#define __ffs(x) ((unsigned long)__builtin_ctzl(x))
+#define RTL9303_PORTS 28
+#define RTL9303_BR_VID_BASE 0xd00
+#define BR_STATE_FORWARDING 3
+#define BR_STATE_BLOCKING 4
+#define BR_LEARNING BIT(5)
+#define BR_FLOOD BIT(6)
+#define BR_ISOLATED BIT(16)
+
+struct dsa_switch { unsigned int index; };
+struct rtl9303_port { u8 bridge; u8 stp; bool filtering; unsigned long flags; };
+struct rtl9303 { struct dsa_switch ds; struct rtl9303_port ports[RTL9303_PORTS]; };
+
+''' + _c_function(src, 'rtl9303_bridge_vid') + '\n\n' + _c_function(src, 'rtl9303_bridge_tx_vid') + r'''
+
+static void setup(struct rtl9303 *p)
+{
+    int port;
+
+    *p = (struct rtl9303){ .ds = { .index = 1 } };
+    /* CR1000A: lan1=8, lan2=20, lan3=24, moca=25, all in Linux bridge 1 */
+    for (port = 0; port < RTL9303_PORTS; port++)
+        p->ports[port] = (struct rtl9303_port){ .stp = BR_STATE_FORWARDING,
+                                                .flags = BR_LEARNING | BR_FLOOD };
+    p->ports[8].bridge = p->ports[20].bridge = p->ports[24].bridge = p->ports[25].bridge = 1;
+}
+
+int main(void)
+{
+    struct rtl9303 p;
+    const u32 svl = BIT(8) | BIT(20) | BIT(24) | BIT(25);
+
+    setup(&p);
+    assert(rtl9303_bridge_tx_vid(&p, 0, svl) == 0);
+    /* switch 1, bridge 1: must be neither an RX (0xe..) nor a directed TX (0xf..) VID */
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd21);
+    assert((rtl9303_bridge_tx_vid(&p, svl, svl) & 0xf00) == 0xd00);
+    p.ports[8].bridge = p.ports[20].bridge = p.ports[24].bridge = p.ports[25].bridge = 3;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd23);
+    setup(&p);
+
+    /* Each condition that makes hardware forwarding differ from the bridge's policy. */
+    p.ports[24].stp = BR_STATE_BLOCKING;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    setup(&p);
+    p.ports[20].flags |= BR_ISOLATED;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    setup(&p);
+    p.ports[25].flags &= ~BR_LEARNING;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    setup(&p);
+    p.ports[8].filtering = true;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    setup(&p);
+    /* Ports outside the shared domain do not matter... */
+    p.ports[3].stp = BR_STATE_BLOCKING;
+    p.ports[3].flags |= BR_ISOLATED;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd21);
+    /* ...unless they form a second hardware-forwarded bridge. */
+    p.ports[3].bridge = 2;
+    assert(rtl9303_bridge_tx_vid(&p, svl, svl | BIT(3)) == 0);
+    puts("bridge-vid-ok");
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory() as td:
+        source = Path(td) / 'b.c'
+        exe = Path(td) / 'b'
+        source.write_text(code)
+        subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
+        assert subprocess.check_output([str(exe)], text=True).strip() == 'bridge-vid-ok'
 
 
 def run_host_c_test() -> None:
@@ -276,9 +394,13 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('source', nargs='?')
     parser.add_argument('--dtb')
+    parser.add_argument('--rtl9303-src', help='only check a patched rtl9303-dsa.c')
     parser.add_argument('--moca', default='false')
     args = parser.parse_args()
-    if args.dtb:
+    if args.rtl9303_src:
+        check_rtl9303_bridge_vid(Path(args.rtl9303_src).read_text())
+        print('ok: rtl9303 bridge TX VID invariants')
+    elif args.dtb:
         check_dtb(args.dtb, args.moca == 'true')
     elif args.source:
         check_source(Path(args.source))
