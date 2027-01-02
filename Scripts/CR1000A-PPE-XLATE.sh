@@ -112,7 +112,8 @@ case "$action" in
                  004-cr1000a-wifi-and-boot-defaults \
                  005-stage2-diagnostic-pstore-bootlog \
                  006-net-phy-realtek-add-missing-probe \
-                 007-rtl9303-bridge-domain-tx-vid; do
+                 007-rtl9303-bridge-domain-tx-vid \
+                 008-ppe-xgmac-gpsl-max-frame; do
             git apply --check "$patch_dir/$p.patch"
             git apply "$patch_dir/$p.patch"
         done

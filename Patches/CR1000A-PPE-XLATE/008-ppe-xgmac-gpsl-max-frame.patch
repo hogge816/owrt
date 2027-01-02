@@ -1,0 +1,35 @@
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_port.c b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_port.c
+index a235d86..8b8b864 100644
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_port.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_port.c
+@@ -138,9 +138,16 @@ static void ppe_xgmac_init(struct ppe *ppe, unsigned int mac)
+ {
+ 	ppe_reg_update(ppe, PPE_TBL_XGMAC_TX_CONF, mac, PPE_XGMAC_NO_JABBER,
+ 		       PPE_XGMAC_NO_JABBER);
++	/* LEN_CHECK enforces GPSL; without writing it the reset
++	 * default (1518 with FCS) drops tagged full-size frames,
++	 * e.g. DSA S-tagged 1500-byte payloads from the RTL9303.
++	 * Match the GMAC limit.
++	 */
+ 	ppe_reg_update(ppe, PPE_TBL_XGMAC_RX_CONF, mac,
+-		       PPE_XGMAC_LEN_CHECK | PPE_XGMAC_NO_WATCHDOG,
+-		       PPE_XGMAC_LEN_CHECK);
++		       PPE_XGMAC_LEN_CHECK | PPE_XGMAC_NO_WATCHDOG |
++		       PPE_XGMAC_GPSL,
++		       PPE_XGMAC_LEN_CHECK |
++		       FIELD_PREP(PPE_XGMAC_GPSL, PPE_MAX_FRAME));
+ 	ppe_reg_update(ppe, PPE_TBL_XGMAC_FILTER, mac,
+ 		       PPE_XGMAC_PROMISC | PPE_XGMAC_PASS_CONTROL |
+ 		       PPE_XGMAC_RECEIVE_ALL,
+diff --git a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_regs.h b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_regs.h
+index f7f8519..5a4437d 100644
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_regs.h
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_regs.h
+@@ -251,6 +251,7 @@
+ #define PPE_XGMAC_LEN_CHECK		BIT(6)
+ #define PPE_XGMAC_NO_WATCHDOG		BIT(7)
+ #define PPE_XGMAC_LOOPBACK		BIT(10)
++#define PPE_XGMAC_GPSL			GENMASK(29, 16)
+ /* XGMAC_FILTER */
+ #define PPE_XGMAC_PROMISC		BIT(0)
+ #define PPE_XGMAC_PASS_CONTROL		GENMASK(7, 6)
