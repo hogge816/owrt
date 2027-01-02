@@ -1,0 +1,623 @@
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.c
+@@ -14,7 +14,9 @@
+ #include <linux/etherdevice.h>
+ #include <linux/if_bridge.h>
+ #include <linux/rtnetlink.h>
++#include <linux/dsa/rtl9303.h>
+ #include <net/dsa.h>
++#include <net/net_namespace.h>
+ #include <net/switchdev.h>
+ 
+ #include "ppe_flow.h"
+@@ -278,9 +280,48 @@
+ 	}
+ 	e.bc = ppe_l2_copies(ppe, ppe_l2_flagged(ppe, v->ports,
+ 						 BR_BCAST_FLOOD)) | host;
++	/*
++	 * An aggregated conduit never floods: unknown, broadcast and group
++	 * frames go to the host, whose bridge replicates them to the
++	 * cascaded ports by their per-port TX VIDs. Only known unicasts
++	 * leave through the conduit, tagged by the EG_XLT rule below.
++	 */
++	if (b->agg_port) {
++		e.uuc &= ~BIT(b->agg_port);
++		e.umc &= ~BIT(b->agg_port);
++		e.bc &= ~BIT(b->agg_port);
++	}
+ 	ppe_pack_vsi(w, &e);
+ 	ppe_sync(ppe, PPE_TBL_VSI, v->vsi, w);
+ 
++	if (b->agg_port && !v->vid) {
++		/*
++		 * Known unicasts of this domain leaving through the conduit
++		 * get the cascaded switch's shared TX S-VID. Untagged only:
++		 * per-port directed frames (0xf..) and routed nexthop frames
++		 * already carry their S-tag and must not be rewritten.
++		 */
++		struct ppe_eg_xlt_rule rule = {
++			.valid = 1,
++			.ports = BIT(b->agg_port),
++			.vsi_en = 1,
++			.vsi = v->vsi,
++			.vsi_valid = 1,
++			.s_fmt = PPE_FMT_UNTAGGED,
++			.c_fmt = PPE_FMT_ANY,
++		};
++		struct ppe_eg_xlt_action action = {
++			.s_vid_cmd = PPE_XLT_VID_SET,
++			.s_vid = b->agg_vid,
++		};
++		u32 ew[PPE_WORDS_eg_xlt_action];
++
++		ppe_pack_eg_xlt_action(ew, &action);
++		ppe_sync(ppe, PPE_TBL_EG_XLT_ACTION, v->vsi, ew);
++		ppe_pack_eg_xlt_rule(ew, &rule);
++		ppe_sync(ppe, PPE_TBL_EG_XLT_RULE, v->vsi, ew);
++	}
++
+ 	for (i = 1; v->vid && i < PPE_PORTS; i++) {
+ 		if (!(v->ports & BIT(i)))
+ 			continue;
+@@ -728,6 +769,19 @@
+ 
+ /* Cascaded RTL9303 DSA user ports */
+ 
++/* The domain a cascaded port's frames enter: the bridge's, if aggregated */
++static u8 ppe_dsa_vsi(const struct ppe_dsa_port *d)
++{
++	const struct ppe_vlan *v;
++
++	if (!d->agg)
++		return d->vsi;
++	list_for_each_entry(v, &d->agg->vlans, list)
++		if (!v->vid && v->vsi >= 0)
++			return v->vsi;
++	return d->vsi;
++}
++
+ static void ppe_l2_dsa_apply(struct ppe *ppe)
+ {
+ 	u32 alone[PPE_WORDS_vsi];
+@@ -746,8 +800,14 @@
+ 		};
+ 		struct ppe_xlt_action action = {
+ 			.vsi_en = 1,
+-			.vsi = d->vsi,
+-			/* Leave the 0xe.. S-tag intact for tag_rtl9303_8021ad. */
++			/*
++			 * Aggregated ports enter the bridge domain; routed
++			 * flows are then built on that domain too (see
++			 * ppe_l2_dsa_end()). Otherwise the dedicated
++			 * routing domain. Either way the 0xe.. S-tag stays
++			 * intact for tag_rtl9303_8021ad on the CPU path.
++			 */
++			.vsi = ppe_dsa_vsi(d),
+ 		};
+ 
+ 		if (d->rule < 0)
+@@ -953,6 +1013,13 @@
+ 
+ 	if (a->group) {
+ 		ports = a->ports & v->ports;
++		/*
++		 * Groups never leave through an aggregated conduit: the
++		 * shared TX VID's profile delivers groups to the host only.
++		 * The host copy replicates to cascaded ports in software.
++		 */
++		if (b->agg_port)
++			ports &= ~BIT(b->agg_port);
+ 		if (!b->snooping || !(ports || a->host) ||
+ 		    !ppe_group_asked(b, a->mac))
+ 			return false;
+@@ -1517,7 +1584,14 @@
+ 		.port = port->id,
+ 		.ports = BIT(port->id),
+ 		.dst = port->id,
+-		.vsi = d->vsi,
++		/*
++		 * One XLT rule gives one domain, so an aggregated port's
++		 * routed flows are built on the bridge domain its frames
++		 * enter. The flow key still separates them from bridged
++		 * traffic, and no other bridge shares this domain.
++		 */
++		.vsi = ppe_dsa_vsi(d),
++		.bridged = !!d->agg,
+ 		.s_vid = d->rx_vid,
+ 		.tx_s_vid = d->tx_vid,
+ 	};
+@@ -1542,6 +1616,7 @@
+ 		if (d->dev != dev)
+ 			continue;
+ 		d->dev = NULL;
++		d->agg = NULL;
+ 		ppe_l2_dsa_apply(ppe);
+ 		ppe_rule_put(ppe, &d->rule);
+ 		ppe_tbl_clear(ppe, PPE_TBL_VSI, d->vsi);
+@@ -1555,6 +1630,287 @@
+ 		spin_unlock_bh(&ppe->l2->lock);
+ }
+ 
++/*
++ * Aggregating a cascaded RTL9303 into a bridge.
++ *
++ * The conduit becomes a synthetic member of the bridge domain: its bit is
++ * set in the bridge and untagged-VLAN port masks, so lanes see a bridge
++ * with a switch port and known unicasts can leave through it (tagged with
++ * the shared TX VID by EG_XLT). The conduit's own port state is untouched
++ * -- it never joins the bridge -- so ppe_l2_dsa_end() and the routed-flow
++ * path through it keep working; only the domain routed flows are built
++ * on changes, to the bridge's.
++ *
++ * Aggregation is all-or-nothing and re-evaluated from scratch on every
++ * relevant event. Any doubt -- VLAN filtering, isolation, a port not
++ * forwarding, flooding off, more than one bridge with cascaded ports,
++ * no published bridge VID, no room -- leaves the ports routed-only.
++ */
++
++struct ppe_agg_target {
++	struct net_device *bridge;
++	struct net_device *users[PPE_DSA_PORTS];
++	struct net_device *conduit;
++	u16 rx_vid[PPE_DSA_PORTS];
++	u16 tx_vid[PPE_DSA_PORTS];
++	u16 agg_vid;
++	unsigned int n;
++};
++
++/* Is this a cascaded RTL9303 user port? The RTNL is held. */
++static bool ppe_agg_user(struct net_device *dev,
++			 struct ppe_agg_target *t, unsigned int i)
++{
++	const struct rtl9303_tag_data *data;
++	const struct dsa_port *dp = dsa_port_from_netdev(dev);
++	struct net_device *conduit;
++	u16 agg_vid;
++
++	if (IS_ERR_OR_NULL(dp) || !dp->ds || !dp->cpu_dp ||
++	    !dp->cpu_dp->tag_ops ||
++	    dp->cpu_dp->tag_ops->proto != DSA_TAG_PROTO_RTL9303_8021AD ||
++	    dp->ds->index >= 8 || dp->index >= 32)
++		return false;
++	data = dp->ds->tagger_data;
++	agg_vid = data ? READ_ONCE(data->bridge_vid) : 0;
++	if (!agg_vid || !(READ_ONCE(data->fwd_mask) & BIT(dp->index)))
++		return false;
++	conduit = dsa_port_to_conduit(dp);
++	if (t->conduit && (t->conduit != conduit || t->agg_vid != agg_vid))
++		return false;
++	if (br_port_get_stp_state(dev) != BR_STATE_FORWARDING ||
++	    !br_port_flag_is_set(dev, BR_LEARNING) ||
++	    !br_port_flag_is_set(dev, BR_FLOOD) ||
++	    !br_port_flag_is_set(dev, BR_BCAST_FLOOD))
++		return false;
++	t->conduit = conduit;
++	t->agg_vid = agg_vid;
++	t->users[i] = dev;
++	t->rx_vid[i] = ppe_rtl9303_rx_vid(dp->ds->index, dp->index);
++	t->tx_vid[i] = ppe_rtl9303_tx_vid(dp->ds->index, dp->index);
++	return true;
++}
++
++/* Find the one bridge that may aggregate, if any. The RTNL is held. */
++static bool ppe_agg_scan(struct ppe *ppe, struct ppe_agg_target *t)
++{
++	struct net_device *dev, *lower;
++	struct list_head *iter;
++	bool found = false;
++
++	memset(t, 0, sizeof(*t));
++	for_each_netdev(&init_net, dev) {
++		struct ppe_agg_target cand = {};
++		bool has_dsa = false, ok = true;
++
++		if (!netif_is_bridge_master(dev))
++			continue;
++		if (br_vlan_enabled(dev) || br_mst_enabled(dev))
++			ok = false;
++		netdev_for_each_lower_dev(dev, lower, iter) {
++			if (br_port_flag_is_set(lower, BR_ISOLATED) ||
++			    br_port_flag_is_set(lower, BR_HAIRPIN_MODE) ||
++			    br_port_flag_is_set(lower, BR_PROXYARP) ||
++			    br_port_flag_is_set(lower, BR_PROXYARP_WIFI) ||
++			    br_port_flag_is_set(lower, BR_NEIGH_SUPPRESS) ||
++			    br_port_flag_is_set(lower, BR_VLAN_TUNNEL) ||
++			    br_port_flag_is_set(lower, BR_PORT_LOCKED) ||
++			    br_port_flag_is_set(lower, BR_PORT_MAB))
++				ok = false;
++			if (!dsa_user_dev_check(lower))
++				continue;
++			has_dsa = true;
++			if (cand.n >= PPE_DSA_PORTS ||
++			    !ppe_agg_user(lower, &cand, cand.n))
++				ok = false;
++			else
++				cand.n++;
++		}
++		if (!has_dsa)
++			continue;
++		if (found || !ok || !cand.n)
++			return false;
++		found = true;
++		*t = cand;
++		t->bridge = dev;
++	}
++	if (!found)
++		return false;
++
++	/* The conduit must be a free port of this switch. */
++	{
++		struct ppe_port *port;
++
++		for_each_ppe_port(ppe, port)
++			if (port->dev == t->conduit && !port->l2.br &&
++			    !port->l2.lag && port->id != PPE_PORT_CPU)
++				return true;
++	}
++	return false;
++}
++
++/* Undo aggregation on a bridge. The layer 2 lock is held. */
++static void ppe_agg_teardown(struct ppe *ppe, struct ppe_bridge *b)
++{
++	struct ppe_vlan *v;
++	unsigned int i;
++
++	if (!b->agg_port)
++		return;
++	list_for_each_entry(v, &b->vlans, list) {
++		if (v->vid)
++			continue;
++		v->ports &= ~BIT(b->agg_port);
++		if (v->vsi >= 0) {
++			ppe_tbl_clear(ppe, PPE_TBL_EG_XLT_RULE, v->vsi);
++			ppe_tbl_clear(ppe, PPE_TBL_EG_XLT_ACTION, v->vsi);
++		}
++	}
++	b->ports &= ~BIT(b->agg_port);
++	for (i = 0; i < PPE_DSA_PORTS; i++)
++		if (ppe->l2->dsa[i].agg == b)
++			ppe->l2->dsa[i].agg = NULL;
++	if (b->agg_brport)
++		dev_put(b->agg_brport);
++	b->agg_brport = NULL;
++	b->agg_port = 0;
++	b->agg_vid = 0;
++}
++
++/**
++ * ppe_l2_agg_sync() - aggregate or release the cascaded switch domain
++ * @ppe: the packet engine
++ *
++ * Called from the layer 2 work function with the RTNL held, after any
++ * event that could change the answer.
++ */
++void ppe_l2_agg_sync(struct ppe *ppe)
++{
++	struct ppe_agg_target t;
++	struct ppe_bridge *b, *cur = NULL;
++	struct ppe_port *port;
++	struct ppe_vlan *v;
++	bool want, changed = false;
++	unsigned int i;
++	int ret;
++
++	want = ppe_agg_scan(ppe, &t);
++	if (want)
++		ppe_l2_make_room(ppe, 1);
++
++	spin_lock_bh(&ppe->l2->lock);
++	list_for_each_entry(b, &ppe->l2->bridges, list)
++		if (b->agg_port)
++			cur = b;
++
++	if (cur && want && cur->dev == t.bridge &&
++	    cur->agg_vid == t.agg_vid &&
++	    ppe->ports[cur->agg_port] == t.conduit) {
++		/* Still aggregated; membership may have changed. */
++		bool same = true;
++
++		for (i = 0; i < PPE_DSA_PORTS; i++) {
++			struct ppe_dsa_port *d = &ppe->l2->dsa[i];
++			bool listed = false;
++			unsigned int j;
++
++			for (j = 0; j < t.n; j++)
++				listed |= d->dev == t.users[j];
++			if ((d->agg == cur) != listed)
++				same = false;
++		}
++		if (same) {
++			spin_unlock_bh(&ppe->l2->lock);
++			return;
++		}
++	}
++
++	if (cur) {
++		ppe_agg_teardown(ppe, cur);
++		changed = true;
++	}
++	if (!want)
++		goto apply;
++
++	b = ppe_bridge_find(ppe, t.bridge);
++	if (!b) {
++		b = ppe_bridge_new(t.bridge);
++		if (!b)
++			goto apply;
++		list_add_tail(&b->list, &ppe->l2->bridges);
++	}
++	for_each_ppe_port(ppe, port)
++		if (port->dev == t.conduit)
++			break;
++	if (!port)
++		goto apply;
++
++	/* Every cascaded port needs its entry before it can aggregate. */
++	for (i = 0; i < t.n; i++) {
++		struct ppe_dsa_port *d = NULL, *free = NULL;
++		unsigned int j;
++		int vsi, rule;
++
++		for (j = 0; j < PPE_DSA_PORTS; j++) {
++			if (ppe->l2->dsa[j].dev == t.users[i])
++				d = &ppe->l2->dsa[j];
++			else if (!ppe->l2->dsa[j].dev && !free)
++				free = &ppe->l2->dsa[j];
++		}
++		if (d)
++			continue;
++		if (!free ||
++		    ppe_res_used(ppe, PPE_RES_VSI) + ppe->l2->spare >=
++			    ppe->res[PPE_RES_VSI].count)
++			goto apply;
++		vsi = ppe_res_get(ppe, PPE_RES_VSI, 1, 1, "dsa");
++		if (vsi < 0)
++			goto apply;
++		rule = ppe_res_get(ppe, PPE_RES_XLT_PORT, 1, 1, "dsa");
++		if (rule < 0) {
++			ppe_res_put(ppe, PPE_RES_VSI, vsi, 1);
++			goto apply;
++		}
++		*free = (struct ppe_dsa_port) {
++			.dev = t.users[i],
++			.conduit = port->id,
++			.vsi = vsi,
++			.rule = rule,
++			.rx_vid = t.rx_vid[i],
++			.tx_vid = t.tx_vid[i],
++		};
++	}
++
++	b->agg_port = port->id;
++	b->agg_vid = t.agg_vid;
++	b->agg_brport = t.users[0];
++	dev_hold(b->agg_brport);
++	b->ports |= BIT(port->id);
++	list_for_each_entry(v, &b->vlans, list)
++		if (!v->vid)
++			v->ports |= BIT(port->id);
++	for (i = 0; i < t.n; i++) {
++		unsigned int j;
++
++		for (j = 0; j < PPE_DSA_PORTS; j++)
++			if (ppe->l2->dsa[j].dev == t.users[i])
++				ppe->l2->dsa[j].agg = b;
++	}
++	changed = true;
++
++apply:
++	ret = ppe_l2_apply(ppe);
++	if (ret && changed) {
++		/* No room for the domain: stay routed-only. */
++		list_for_each_entry(b, &ppe->l2->bridges, list)
++			ppe_agg_teardown(ppe, b);
++		ppe_l2_apply(ppe);
++	}
++	if (changed)
++		ppe->l2->resync = true;
++	ppe_l2_unlock(ppe);
++}
++
+ /**
+  * ppe_l2_lane_end() - find where the frames of an interface with a lane are
+  * @ppe: the packet engine
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_l2.h
+@@ -127,6 +127,12 @@
+  * @queriers: PPE_QUERIER_*, it can rely on that for the family's groups, for
+  *	somebody asks the ports
+  * @ageing: seconds until it forgets a silent address, 0 to learn none
++ * @agg_port: conduit port aggregating a cascaded switch's user ports in
++ *	this bridge, or 0. The conduit is a member of @ports and of the
++ *	untagged VLAN, but its own port state stays outside the bridge:
++ *	routed flows through it keep working (see ppe_l2_agg_sync()).
++ * @agg_vid: shared TX S-VID the cascaded switch published for the domain
++ * @agg_brport: one cascaded user port device, for bridge queries
+  */
+ struct ppe_bridge {
+ 	struct list_head list;
+@@ -140,6 +146,9 @@
+ 	bool snooping;
+ 	u8 queriers;
+ 	u32 ageing;
++	u8 agg_port;
++	u16 agg_vid;
++	struct net_device *agg_brport;
+ };
+ 
+ /**
+@@ -244,6 +253,8 @@
+ 	s8 rule;
+ 	u16 rx_vid;
+ 	u16 tx_vid;
++	/* Bridge this port is aggregated into, or NULL (routed flows only) */
++	struct ppe_bridge *agg;
+ };
+ 
+ struct ppe_l2 {
+@@ -338,6 +349,8 @@
+ void ppe_l2_dsa_leave(struct ppe *ppe, const struct net_device *dev);
+ struct ppe_bridge *ppe_bridge_find(struct ppe *ppe, const struct net_device *dev);
+ struct ppe_bridge *ppe_bridge_of(struct ppe *ppe, struct net_device *dev);
++struct ppe_bridge *ppe_bridge_new(struct net_device *dev);
++void ppe_l2_agg_sync(struct ppe *ppe);
+ int ppe_l2_lane_end(struct ppe *ppe, struct net_device *dev, u16 vid,
+ 		     struct ppe_l2_end *end);
+ void ppe_l2_lane_leave(struct ppe *ppe, u8 number);
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_switchdev.c
+@@ -35,10 +35,15 @@
+ {
+ 	struct ppe_port *port;
+ 	u8 ports = 0;
++	unsigned int i;
+ 
+ 	for_each_ppe_port(ppe, port)
+ 		if (port->l2.br && port->l2.brport == brport)
+ 			ports |= BIT(port->id);
++	/* An aggregated cascaded port is behind its conduit. */
++	for (i = 0; i < PPE_DSA_PORTS; i++)
++		if (ppe->l2->dsa[i].dev == brport && ppe->l2->dsa[i].agg)
++			ports |= BIT(ppe->l2->dsa[i].conduit);
+ 
+ 	return ports;
+ }
+@@ -529,7 +534,14 @@
+ 		return;
+ 	ports = ppe_brport_ports(ppe, dev);
+ 
+-	if (!add || (ports && switchdev_fdb_is_dynamically_learned(info))) {
++	/*
++	 * Addresses behind an aggregated conduit are entered statically:
++	 * the switch cannot learn them itself (its port never learns),
++	 * so the bridge's FDB is the source of truth, as it is for the
++	 * cascaded switch.
++	 */
++	if (!add || (ports && switchdev_fdb_is_dynamically_learned(info) &&
++		     !(b->agg_port && ports == BIT(b->agg_port)))) {
+ 		a = ppe_addr_find(b, info->addr, info->vid);
+ 		if (!a)
+ 			return;
+@@ -627,8 +639,17 @@
+ 		a->told = true;
+ 		ether_addr_copy(mac, a->mac);
+ 		info.vid = a->vid;
+-		if (a->ports)
+-			brport = ppe_port_next(ppe, __ffs(a->ports))->l2.brport;
++		if (a->ports) {
++			struct ppe_bridge *b;
++
++			brport = ppe_port_next(ppe, __ffs(a->ports))
++					 ->l2.brport;
++			if (!brport)
++				list_for_each_entry(b, &ppe->l2->bridges, list)
++					if (b->agg_port &&
++					    a->ports == BIT(b->agg_port))
++						brport = b->agg_brport;
++		}
+ 	}
+ 
+ 	info.addr = mac;
+@@ -772,7 +793,7 @@
+ 	ppe_port_leave(port);
+ }
+ 
+-static struct ppe_bridge *ppe_bridge_new(struct net_device *dev)
++struct ppe_bridge *ppe_bridge_new(struct net_device *dev)
+ {
+ 	struct ppe_bridge *b = kzalloc_obj(*b);
+ 	struct ppe_vlan *v;
+@@ -922,7 +943,8 @@
+ 	list_for_each_entry(b, &l2->bridges, list) {
+ 		if (!b->snooping || !b->ports)
+ 			continue;
+-		brport = ppe_port_next(l2->ppe, __ffs(b->ports))->l2.brport;
++		brport = b->agg_brport ?:
++			 ppe_port_next(l2->ppe, __ffs(b->ports))->l2.brport;
+ 		queriers = 0;
+ 		if (br_multicast_has_querier_anywhere(brport, ETH_P_IP))
+ 			queriers |= PPE_QUERIER_V4;
+@@ -950,6 +972,7 @@
+ 	rtnl_lock();
+ 
+ 	ppe_ports_rejoin(l2->ppe);
++	ppe_l2_agg_sync(l2->ppe);
+ 	ppe_lane_sync(l2->ppe);
+ 
+ 	scoped_guard(spinlock_bh, &l2->lock) {
+@@ -1272,6 +1295,8 @@
+ 		else if (is_vlan_dev(upper->upper_dev) &&
+ 			 ppe_l2_ports_of(l2->ppe, dev))
+ 			ppe_vlan_dev_sync(l2->ppe, upper->upper_dev);
++		/* A cascaded port may have joined or left a bridge. */
++		schedule_work(&l2->work);
+ 		break;
+ 	case NETDEV_CHANGELOWERSTATE:
+ 		if (ppe_port_check(dev))
+@@ -1298,6 +1323,8 @@
+ 			      ptr);
+ 		break;
+ 	case SWITCHDEV_PORT_ATTR_SET:
++		/* STP/flags of a cascaded port gate aggregation. */
++		schedule_work(&l2->work);
+ 		return notifier_from_errno(ppe_attr_event(l2->ppe, ptr));
+ 	}
+ 
+@@ -1313,10 +1340,12 @@
+ 	switch (event) {
+ 	case SWITCHDEV_PORT_OBJ_ADD:
+ 	case SWITCHDEV_PORT_OBJ_DEL:
++		schedule_work(&l2->work);
+ 		ret = ppe_obj_event(l2->ppe, event == SWITCHDEV_PORT_OBJ_ADD,
+ 				    ptr);
+ 		return notifier_from_errno(ret);
+ 	case SWITCHDEV_PORT_ATTR_SET:
++		schedule_work(&l2->work);
+ 		return notifier_from_errno(ppe_attr_event(l2->ppe, ptr));
+ 	}
+ 
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_lane.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_lane.c
+@@ -307,7 +307,17 @@
+ 
+ 	if (ppe->lanes[number].again)
+ 		return true;
+-	if (!dev || tags & EDMA_PH_STAG || ppe_lane_hooked(dev) ||
++	/*
++	 * A bridged frame from an aggregated cascaded switch still carries
++	 * its per-port RX S-tag (0xe..); ppe_rx_lane() strips it. Any other
++	 * S-tag is the stack's to look at.
++	 */
++	if (tags & EDMA_PH_STAG &&
++	    (!bridged ||
++	     (FIELD_GET(EDMA_PH_STAG_TCI, le32_to_cpu(ph[3])) & 0xf00) !=
++		     0xe00))
++		return false;
++	if (!dev || ppe_lane_hooked(dev) ||
+ 	    len > READ_ONCE(dev->mtu) + VLAN_ETH_HLEN)
+ 		return false;
+ 	if (bridged && (!READ_ONCE(ppe->lanes[number].forwarding) ||
+--- a/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c
++++ b/target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1/ppe_edma_rx.c
+@@ -552,6 +552,20 @@
+ 	if (!number)
+ 		return false;
+ 
++	/*
++	 * Strip the cascaded switch's per-port RX S-tag (0xe..) that
++	 * ppe_lane_takes() let through; the interface must not see it.
++	 * Frames for the host keep it, for tag_rtl9303_8021ad.
++	 */
++	if (le32_to_cpu(ph[2]) & EDMA_PH_STAG) {
++		if (len < VLAN_ETH_HLEN ||
++		    get_unaligned_be16(data + 2 * ETH_ALEN) != ETH_P_8021AD)
++			return false;
++		memmove(data + VLAN_HLEN, data, 2 * ETH_ALEN);
++		data += VLAN_HLEN;
++		len -= VLAN_HLEN;
++	}
++
+ 	/* The preheader lies behind it, and was read above. */
+ 	*xdpf = (struct xdp_frame) {
+ 		.data = data,

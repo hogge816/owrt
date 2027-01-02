@@ -121,10 +121,29 @@ def check_source(root: Path) -> None:
     assert re.search(r'#define PPE_XGMAC_GPSL\s+GENMASK\(29, 16\)', (ppe / 'ppe_regs.h').read_text()), \
         'GPSL field must be bits 29:16 of XGMAC RX_CONF'
     xgmac_init = _c_function((ppe / 'ppe_port.c').read_text(), 'ppe_xgmac_init')
-    assert re.search(r'#define PPE_XGMAC_GPSL\s+GENMASK\(29, 16\)', (ppe / 'ppe_regs.h').read_text()), \
+    assert 'FIELD_PREP(PPE_XGMAC_GPSL, PPE_MAX_FRAME)' in xgmac_init, \
         'ppe_xgmac_init must raise GPSL to PPE_MAX_FRAME like the GMAC path'
 
-    # 9. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
+    # 9. PPE aggregation of the cascaded RTL9303 (design section 3.3).
+    l2 = (ppe / 'ppe_l2.c').read_text()
+    assert 'READ_ONCE(data->bridge_vid)' in l2, \
+        'aggregation must read the published bridge VID'
+    assert '.s_fmt = PPE_FMT_UNTAGGED' in l2 and \
+        '.s_vid_cmd = PPE_XLT_VID_SET' in l2, \
+        'EG_XLT must SET the shared TX VID on untagged frames only'
+    for mask in ('e.uuc &= ~BIT(b->agg_port)', 'e.umc &= ~BIT(b->agg_port)',
+                 'e.bc &= ~BIT(b->agg_port)'):
+        assert mask in l2, f'flood masks must exclude the conduit: {mask}'
+    assert '.vsi = ppe_dsa_vsi(d)' in l2, \
+        'aggregated ports and their routed flows use the bridge domain'
+    lane = (ppe / 'ppe_lane.c').read_text()
+    assert '0xe00' in lane and 'EDMA_PH_STAG' in lane, \
+        'lane must accept only the per-port RX S-tag when bridged'
+    rx = (ppe / 'ppe_edma_rx.c').read_text()
+    assert 'ETH_P_8021AD' in rx and 'memmove(data + VLAN_HLEN, data' in rx, \
+        'ppe_rx_lane must strip the RX S-tag before the interface'
+
+    # 10. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
     run_host_c_test()
     print('ok: cr1000a ppe-xlate source invariants and host C tests passed')
 

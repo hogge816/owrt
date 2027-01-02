@@ -1,6 +1,6 @@
 # CR1000A Wi‑Fi ↔ LAN 硬件卸载：最优方案复核
 
-状态：**设计结论；第 1 阶段补丁已写（`Patches/CR1000A-PPE-XLATE/007-rtl9303-bridge-domain-tx-vid.patch`），仅通过离线测试，未上机**。2027‑01‑01 依据源码复核：`openwrt-ppe-nss@b7da1285af`（`ppe_v1`，即本分支 `cr1000a-ppe-xlate` 的基线）与 `VIKINGYFY/immortalwrt@f6c4d786b6`（两者的 `rtl9303-dsa.c` 逐字节相同）。旧稿基于 `23a1cd30`，其中“NSS 每侧只能一个 VID、方案 A 有泛洪风险”的结论已被上游后续提交推翻，见 §5。
+状态：**§3.1 已实机验收通过（VID `0xd01`）；§3.3 已实现为补丁 009，未经实机验证**。2027‑01‑01 依据源码复核：`openwrt-ppe-nss@b7da1285af`（`ppe_v1`，即本分支 `cr1000a-ppe-xlate` 的基线）与 `VIKINGYFY/immortalwrt@f6c4d786b6`（两者的 `rtl9303-dsa.c` 逐字节相同）。旧稿基于 `23a1cd30`，其中“NSS 每侧只能一个 VID、方案 A 有泛洪风险”的结论已被上游后续提交推翻，见 §5。
 
 ## 0. 结论
 
@@ -54,14 +54,17 @@
 
 `tag_rtl9303_8021ad.c` **不改 RX**。`xmit` 继续发 `0xf..`（慢路径与路由流）。
 
-### 3.3 PPE（`ppe_l2.c` / `ppe_switchdev.c` / `ppe_lane.c`）
+### 3.3 PPE（`ppe_l2.c` / `ppe_switchdev.c` / `ppe_lane.c` / `ppe_edma_rx.c`）
 
-1. **聚合 conduit**：当某桥的一个 RTL9303 用户口满足 §4 全部条件时，把其 conduit 端口（swport5）加入 `b->ports` 与 `ppe_vlan_find(b,0)->ports`，使 `ppe_lane_bridge()` 为真。需要旁听 DSA 用户口的 `CHANGEUPPER`、STP、flags、FDB/MDB 的 switchdev 事件（通知链是全局的，返回 `NOTIFY_DONE` 即不干扰 DSA 自己的处理）。**冲突（2027‑01‑01 复核）**：`ppe_l2_dsa_end()` 要求 conduit `!port->l2.br && !port->l2.lag`，置 `br` 后路由流的 DSA end 直接 `-ENODEV`。聚合模式必须给该检查开豁免或改走独立路径，并回归 LAN↔WAN 路由卸载。
-2. **入向**：`ppe_l2_dsa_apply()` 中聚合成员的 XLT 规则把 VSI 指向**桥 VSI**，仍不剥 `0xe..`，这样送 CPU 的帧保留 per‑port 标识；`entered_svid[]` 已按流记录 S‑VID，`ppe_rx_unroute()` 继续能还原。**冲突**：现有每口专属 VSI 同时是路由流的入向 VSI（`ppe_l2_dsa_end()` 的 `end->vsi`），一条 XLT 规则只能给一个 VSI，折叠到桥 VSI 会让按专属 VSI 建的路由流不再命中。聚合前必须先解决“桥接查桥 VSI、路由查专属 VSI”的双域查找，或把 LAN 入向路由流改建到桥 VSI 并验证隔离。**LAN→Wi‑Fi 剥 tag（原稿遗漏）**：带 `0xe..` 的桥接帧命中 Wi‑Fi lane 时，`ppe_lane_takes()` 因 `EDMA_PH_STAG` 拒绝 lane 快路径，帧回落协议栈由 tag 驱动剥离后软件转发——不会断流，但也没有卸载，§3.3 的目标落空。必须二选一：XLT 对聚合成员 `s_vid_cmd=DEL`（代价是送 CPU 的帧失去 per‑port 标识，与本条原意冲突），或在 `ppe_rx_lane()` 对聚合桥的 `0xe..` 帧做 4 字节剥离并放行 `ppe_lane_takes()`（保留 CPU 路径标识，推荐）。
-3. **出向**：每个桥 VSI 一条 EG_XLT 规则（索引=VSI，`ports=BIT(5)`），动作 `s_vid_cmd=SET`、`s_vid=bridge_vid`。**规则字段必须写全**：`vsi_en=1, vsi=桥VSI, vsi_valid=1, s_fmt=PPE_FMT_UNTAGGED`（参照 `ppe_iface_tag_apply()`）。只写 ports 会误伤带 `0xf..` 的定点单播与 Linux 桥复制的广播/未知单播（被覆写成 `0xd..` 后按 profile 7 处理，ARP 可断）；路由流命中帧模型上不受 EG 规则影响（`ppe_model_l2_edit()` 的 `!hit` 条件），但硬件行为未实测，见 §7。
-4. **泛洪**：桥 VSI 的 `uuc/umc/bc` 掩码**排除 swport5**（`ppe_l2_flagged()`）。未知单播、广播、组播仍由 Linux 桥通过 per‑port `0xf..` 复制，避免重复。
-5. **FDB**：swport5 关闭硬件学习，只同步静态项——来源是 Linux 桥里端口属于该 conduit 的 FDB。PPE 未命中走 CPU 是安全方向；但 **PPE 命中而 RTL9303 未命中**时靠 §3.1(2) 的 profile 7 泛洪兜底（不是丢弃），代价是泛洪泄漏面与可能的重复帧。两边 FDB 同源于 Linux 桥、老化通知同源，竞态窗口小但不为零；§6 第 2 步注入老化时必须覆盖这一方向。
-6. `ppe_way()`/`ppe_lane_knows()` 对 Wi‑Fi lane 的现有判断（`BR_ISOLATED` 不卸载、源地址须已知）原样生效。
+状态（2027‑01‑02）：Stage 2 基线、§3.1 阶段 1（A–F 全过，实际 VID `0xd01`）、008 XGMAC GPSL 修复均已实机验收，§3.3 已按本节决策实现为补丁 `009-ppe-rtl9303-bridge-aggregation.patch`，**未经实机验证**。三个前置问题的决策如下。
+
+1. **聚合 conduit——合成成员，不置 `port->l2.br`**。原稿把 conduit 加入 `b->ports` 并旁听 DSA 事件；实现改为：`ppe_l2_agg_sync()` 在 RTNL 下从零重算（扫描桥与 lower 设备，事件只负责调度 work），条件全满足时把 conduit 的 bit 置入 `b->ports` 与 untagged VLAN 的 `v->ports`，但 conduit 自身的 `port->l2.br/brport/flags/stp` 保持桥外状态。于是 `ppe_lane_bridge()` 为真（lane 认为桥里有 PPE 端口），而 `ppe_l2_dsa_end()` 的 `!port->l2.br && !port->l2.lag` 检查天然通过，**不需要豁免**，LAN↔WAN 路由卸载路径不改。取舍：合成成员要求逐个审计 `b->ports` 的使用者——`ppe_l2_poll()`/`ppe_bridge_tell()` 改用记录的 `agg_brport`（一个 DSA 用户口）做桥查询，FDB 的 `ppe_brport_ports()` 把聚合用户口映射到 conduit bit。回退：任一条件不满足即整体拆除（清 EG_XLT、摘 bit、DSA 条目 `agg=NULL`），回到方案 R。
+2. **双域 VSI——路由流迁到桥 VSI**。一条 XLT 规则只能给一个 VSI，无法双域查找；实现选迁移：聚合时 DSA 入向 XLT 指向桥 VSI（仍不剥 `0xe..`，送 CPU 的帧保留 per‑port 标识），`ppe_l2_dsa_end()` 同步返回桥 VSI，LAN 入向路由流以桥 VSI 为 `src_if` 建流。隔离论证：流表键含 `src_if`，桥接查 FDB、路由查流表，是两张表；该桥 VSI 只属于这一个桥，访客桥/WAN 的域不变；聚合开关切换时旧流因入向 VSI 改变自然不再命中，异常上送后按新域重建。代价：同桥内不同 LAN 口的路由流不再按口区分（桥内本就互通，隔离靠 §4 条件整体回退，不靠 VSI）。出向不变：nexthop 仍带 `0xf..` 定点 S‑VID。
+3. **LAN→Wi‑Fi 剥 tag——lane 快路径内剥离**。`ppe_lane_takes()` 只放行 bridged 且 S‑VID 为 `0xe..` 的帧（其余 S‑tag 仍回落协议栈）；`ppe_rx_lane()` 在交给接口前校验 EtherType 为 `0x88a8` 并剥 4 字节。送 CPU 的帧不剥，`tag_rtl9303_8021ad` 行为不变。拒绝 XLT `s_vid_cmd=DEL` 的理由同原稿：会丢 per‑port 标识。
+4. **出向 EG_XLT**：桥 VSI 一条规则，`ports=BIT(conduit)`、`vsi_en=1, vsi=桥VSI, vsi_valid=1, s_fmt=PPE_FMT_UNTAGGED, c_fmt=PPE_FMT_ANY`，动作 `s_vid_cmd=SET, s_vid=bridge_vid`（`READ_ONCE(tag_data.bridge_vid)`，0 则不聚合）。带 `0xf..` 的定点单播、Linux 桥复制的广播副本、路由 nexthop 帧都是 tagged，不匹配。路由流命中帧是否受 EG 规则影响仍是模型假设（§7），实机验收必须覆盖 LAN↔WAN 回归。
+5. **泛洪与组播**：桥 VSI 的 `uuc/umc/bc` 掩码显式排除 conduit；组播 FDB 项不含 conduit（共享 VID 的 profile 7 只把组播给 CPU）。未知单播/广播/组播只到 CPU，由 Linux 桥按 per‑port `0xf..` 复制，避免重复与泄漏。已知单播才走 conduit+`0xd..`。
+6. **FDB 同步**：conduit 永不硬件学习。LAN 主机地址由 Linux 桥 FDB 通知静态同步进 PPE（动态学习项在聚合时也入表，DEL 时删除），Wi‑Fi 客户端沿用 lane 静态项。PPE 命中而 RTL9303 未命中时靠 profile 7 泛洪兜底；老化竞态窗口小但不为零，§6 阶段 2 注入覆盖。MAC 在 LAN↔Wi‑Fi 间漂移靠桥 FDB ADD 更新同一条目。
+7. **回退条件（§4 全保留）**：`vlan_filtering`、MST、任一 lower 口 `BR_ISOLATED`/hairpin/proxyarp/neigh-suppress/VLAN-tunnel/locked/MAB、DSA 口 STP 非 forwarding、学习或 `BR_FLOOD/BR_BCAST_FLOOD` 关闭、多于一个含 DSA 口的桥、`bridge_vid==0` 或 `fwd_mask` 未含该口、conduit 非本交换机空闲口、无 VSI/XLT 余量——任一成立不聚合。事件（CHANGEUPPER、switchdev attr/obj）只调度重算，不增量维护状态，避免时序依赖。
 
 ### 3.4 预期收益（上界，未测量）
 
@@ -81,7 +84,7 @@
 ## 6. 分阶段与验收门槛
 
 0. **前置**：Stage 2 基线全部通过——lan1/2/3 均出现并 Up、overlay 为 f2fs、LAN↔WAN 路由卸载跑满、Wi‑Fi↔WAN 正常。另测软件基线 Wi‑Fi↔LAN 的各核 softirq；若在射频上限处仍有明显余量，本项降级为低优先级。
-1. **仅交换机（补丁 007，已实现）**：不需要 PPE，可独立验证。启动后 `dmesg | grep 'bridge TX VID'` 应出现 `0xd21`（交换机 1、Linux 桥号 1；桥号可能是 1～3）。然后在 SoC 上用 VLAN 设备发 `0xd..` 单播帧（`0xd21` = 3361），在各 LAN 主机上抓包：
+1. **仅交换机（补丁 007，已实机通过）**：实际 VID `0xd01`（ds index 0、桥号 1）。内核 6.18 的 conduit VLAN upper 被 `dsa_conduit_prechangeupper_sanity_check()` 以 `-EBUSY` 拒绝，改用 AF_PACKET 向 `lan-cpu` 注入带 `0x88a8` S‑tag 的原始帧，A–F 六项全过（见 bringup 分析 §9）。原 VLAN 设备方法保留如下仅作记录：
    ```sh
    ip link add link swport5 name t.d21 type vlan proto 802.1ad id 3361
    ip link set t.d21 up; ip addr add 10.99.0.1/24 dev t.d21
@@ -89,7 +92,7 @@
    ping -c3 -I t.d21 10.99.0.2      # 测完 ip link del t.d21
    ```
    判定：已学到的目的 MAC 只到目标口；FDB 未命中时的泛洪范围（预期仅桥内 LAN 口）；把 STP 置 blocking、置 `BR_ISOLATED`、关闭学习、开 VLAN filtering 后日志出现 `released` 且该 VID 不再转发；`0xf..` 路径、LAN↔LAN 硬件交换、IVC 行为不变。VLAN 设备会改变 swport5 的 PPE 上层状态，只在测试固件上做，测完删除。
-2. **PPE 聚合**：实现 §3.3 的 1～5，先只验证 LAN↔LAN 之外的主机↔LAN 桥接流量与 FDB 同步；注入 FDB 老化、MAC 漂移，确认只会回落软件。
+2. **PPE 聚合（补丁 009，待实机）**：Wi‑Fi↔LAN 已知单播吞吐/CPU 对照软件基线；LAN↔WAN 路由卸载回归（满速率、满长帧）；ARP/广播/未知单播无重复无泄漏（旁观口抓包）；置 `BR_ISOLATED`/STP blocking 后聚合拆除且流量回落软件、恢复后重新聚合；注入 FDB 老化与 MAC 漂移（LAN↔Wi‑Fi 互移），确认只回落不黑洞。
 3. **Wi‑Fi lane**：同一客户端分别测 Wi‑Fi↔WAN 与 Wi‑Fi↔`lan1`，再测 `lan2/3`、`moca`。对照 `ppe_flow`/lane 计数与 `Scripts/cr1000a_nss_evidence.py` 的思路核对“确实走了硬件”。
 4. **安全回归**：AP isolation、访客隔离、IGMP 组播、VLAN 隔离、未知单播 0 泄漏（抓包）。
 5. **通过条件**：吞吐 ≥ 软件基线，CPU 明显下降，且第 4 步全过；否则保持 §R。
@@ -97,5 +100,7 @@
 ## 7. 未解决项
 
 - `EG_XLT` 对 swport5 的 S‑VID SET 与 `EG_VSI_TAG` 的交互，硬件行为尚无实测。
-- 共享 TX VID 上 FDB 未命中是否确实泛洪到桥内 LAN 口、且不回到 CPU，需在硬件上确认（§6 第 1 步）。若泛洪到 CPU，`tag_rtl9303_8021ad` 会因 VID 不是 `0xe..` 而丢弃，不会造成重复。
-- PPE 旁听 DSA 用户口 switchdev 事件的时序（DSA 与 PPE 通知器的先后）需要在 RTNL 下验证。
+- ~~共享 TX VID 上 FDB 未命中泛洪范围~~ 已实机确认：泛洪到桥内 LAN 口（§9 测试 C）。
+- EG_XLT 对路由流命中帧（nexthop 带 `0xf..`）是否确实不改写，需实机以 LAN↔WAN 满速率回归确认；模型假设见 §3.3(4)。
+- PPE 在桥 VSI 内对 conduit 入向帧是否硬件学习源地址（端口学习位为 0、VSI learn 开）未实测；若学习，与静态同步项的冲突行为需观察。
+- 聚合重算只由事件调度 work、在 RTNL 下扫描，通知器先后不再影响正确性；但 `bridge_vid` 发布与 work 执行的竞态靠后续事件/重算收敛，STP/隔离切换的收敛时间需实机观察。
