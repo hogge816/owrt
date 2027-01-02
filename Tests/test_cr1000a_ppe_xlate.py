@@ -114,7 +114,17 @@ def check_source(root: Path) -> None:
     assert 'u16 bridge_vid;' in tag_h.read_text(), 'tag_data must publish bridge_vid to PPE'
     check_rtl9303_bridge_vid((root / 'package/kernel/rtl9303/src/rtl9303-dsa.c').read_text())
 
-    # 8. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
+    # 8. XGMAC giant-packet limit: LEN_CHECK (GPSLCE) without a GPSL value
+    #    caps RX at the 1518-byte default, dropping S-tagged full-size frames
+    #    from the RTL9303 CPU link (lan-cpu is an XGMAC port).
+    ppe = root / 'target/linux/qualcommax/files/drivers/net/ethernet/qualcomm/ppe_v1'
+    assert re.search(r'#define PPE_XGMAC_GPSL\s+GENMASK\(29, 16\)', (ppe / 'ppe_regs.h').read_text()), \
+        'GPSL field must be bits 29:16 of XGMAC RX_CONF'
+    xgmac_init = _c_function((ppe / 'ppe_port.c').read_text(), 'ppe_xgmac_init')
+    assert re.search(r'#define PPE_XGMAC_GPSL\s+GENMASK\(29, 16\)', (ppe / 'ppe_regs.h').read_text()), \
+        'ppe_xgmac_init must raise GPSL to PPE_MAX_FRAME like the GMAC path'
+
+    # 9. Host C unit test for RTL9303 S-tag math & unroute re-insertion logic.
     run_host_c_test()
     print('ok: cr1000a ppe-xlate source invariants and host C tests passed')
 
@@ -136,7 +146,7 @@ def check_rtl9303_bridge_vid(src: str) -> None:
     assert 'rtl9303_bridge_vid' not in _c_function(src, 'rtl9303_get_symmetric_vlan')
     assert 'priv->bridge_vid' in _c_function(src, 'rtl9303_teardown'), 'teardown must clear the row'
     apply_body = _c_function(src, 'rtl9303_apply_bridge')
-    assert 'rtl9303_bridge_tx_vid(priv, svl, forwarding)' in apply_body
+    assert 'rtl9303_bridge_tx_vid(priv, svl)' in apply_body
     flat = re.sub(r'\s+', ' ', apply_body)
     assert 'svl | BIT(priv->cpu_port), svl, true, RTL9303_PROFILE' in flat, \
         'bridge VID: members=domain+CPU, user ports untagged, shared FID, RX profile'
@@ -165,6 +175,7 @@ typedef uint32_t u32;
 #define BR_STATE_BLOCKING 4
 #define BR_LEARNING BIT(5)
 #define BR_FLOOD BIT(6)
+#define BR_BCAST_FLOOD BIT(7)
 #define BR_ISOLATED BIT(16)
 
 struct dsa_switch { unsigned int index; };
@@ -181,7 +192,7 @@ static void setup(struct rtl9303 *p)
     /* CR1000A: lan1=8, lan2=20, lan3=24, moca=25, all in Linux bridge 1 */
     for (port = 0; port < RTL9303_PORTS; port++)
         p->ports[port] = (struct rtl9303_port){ .stp = BR_STATE_FORWARDING,
-                                                .flags = BR_LEARNING | BR_FLOOD };
+                                                .flags = BR_LEARNING | BR_FLOOD | BR_BCAST_FLOOD };
     p->ports[8].bridge = p->ports[20].bridge = p->ports[24].bridge = p->ports[25].bridge = 1;
 }
 
@@ -191,34 +202,34 @@ int main(void)
     const u32 svl = BIT(8) | BIT(20) | BIT(24) | BIT(25);
 
     setup(&p);
-    assert(rtl9303_bridge_tx_vid(&p, 0, svl) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, 0) == 0);
     /* switch 1, bridge 1: must be neither an RX (0xe..) nor a directed TX (0xf..) VID */
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd21);
-    assert((rtl9303_bridge_tx_vid(&p, svl, svl) & 0xf00) == 0xd00);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0xd21);
+    assert((rtl9303_bridge_tx_vid(&p, svl) & 0xf00) == 0xd00);
     p.ports[8].bridge = p.ports[20].bridge = p.ports[24].bridge = p.ports[25].bridge = 3;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd23);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0xd23);
     setup(&p);
 
     /* Each condition that makes hardware forwarding differ from the bridge's policy. */
     p.ports[24].stp = BR_STATE_BLOCKING;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0);
     setup(&p);
     p.ports[20].flags |= BR_ISOLATED;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0);
     setup(&p);
     p.ports[25].flags &= ~BR_LEARNING;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0);
     setup(&p);
     p.ports[8].filtering = true;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0);
     setup(&p);
     /* Ports outside the shared domain do not matter... */
     p.ports[3].stp = BR_STATE_BLOCKING;
     p.ports[3].flags |= BR_ISOLATED;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl) == 0xd21);
-    /* ...unless they form a second hardware-forwarded bridge. */
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0xd21);
+    /* ...unless they belong to a second bridge (conservative fallback). */
     p.ports[3].bridge = 2;
-    assert(rtl9303_bridge_tx_vid(&p, svl, svl | BIT(3)) == 0);
+    assert(rtl9303_bridge_tx_vid(&p, svl) == 0);
     puts("bridge-vid-ok");
     return 0;
 }
